@@ -84,6 +84,7 @@ Testes: cada repositório roda os seus testes automatizados. Os números do [tas
 | Só logs com `trace_id`, sem OpenTelemetry, Jaeger nem métricas | Menos peças para subir | Seguir a jornada é filtrar logs, sem gráfico do trace, painel nem alerta. Está definido em melhorias futuras. |
 | Só RabbitMQ, sem nuvem | Roda inteiro na máquina, sem conta no GCP | Não há ambiente de produção; as interfaces já permitem trocar por Pub/Sub. Melhorias futuras. |
 | Provedores simulados | Fluxo completo, com falhas controladas, sem contrato nem custo | Não valida o comportamento real de DETRANs, gateways e bancos |
+| Rate limit dos fetchers dividido por pod, em memória | Sem contador compartilhado nem chamada extra a cada consulta | Um pod pode desistir de um provedor com cota sobrando em outro pod, e o número de pods precisa ser informado. Futuramente teremos o rate limit compartilhado no Redis. |
 | Mesmas regras para todo o país | Simples e fiel ao teste | Não trata as regras de cada estado separadamente. |
 | Três opções de pagamento fixas | Fiel ao teste e sem regras de dependência entre débitos | O cliente não escolhe débito por débito |
 | Sem autenticação | Fiel ao teste (não é necessária) | Quem tem o protocolo vê a consulta; o rate limit é só por IP. Melhorias futuras com autenticação usando Firebase Auth. |
@@ -142,6 +143,13 @@ A referência dessas regras está em [docs/debitos-veiculares.md](docs/debitos-v
 - **Infraestrutura como código** com Terraform no GCP: Load Balancer com Cloud Armor, PostgreSQL gerenciado, Memorystore for Redis, Secret Manager e Firebase Hosting para o `frontend-web`.
 - **Kubernetes no GKE:** um deploy por serviço, escalando pelo tamanho da fila, outra opção é o Cloud Run.
 - **CI/CD no GitHub Actions:** testes e build a cada pull request e deploy a cada merge na `main`, com autenticação no GCP por Workload Identity Federation (sem chave guardada no GitHub). Falta definir quantos ambientes além de produção (ex.: homologação).
+- **Rate limit compartilhado dos fetchers no Redis (Memorystore):** resolve a limitação da divisão fixa por pod do `fetch-strategies` (cota sobrando num pod enquanto outro desiste do provedor, e o número de pods mudando com o autoscaling).
+  - Um balde de fichas (token bucket) por fetcher no Redis, que vale para todos os pods juntos, sem dividir por pod e sem precisar saber quantos pods existem.
+  - Tirar fichas é uma operação atômica (script Lua no Redis): repõe as fichas pelo tempo que passou e tira as pedidas, de uma vez, sem dois pods pegarem a mesma ficha.
+  - Para não ir ao Redis a cada chamada, o pod reserva um lote pequeno (ex.: 5 fichas) e usa em memória. Ficha não usada em poucos segundos é descartada, para não prender cota.
+  - Exemplo com 120 chamadas por minuto e 4 pods: num pico só no pod 1, ele usa as 120 sozinho; com tráfego nos 4, eles dividem as mesmas 120. Nunca passa do limite.
+  - Se o Redis cair, o pod volta para a divisão fixa em memória de hoje, com o número de pods lido do autoscaling do Kubernetes. Fica mais conservador, mas a consulta não para.
+  - Custo: uma chamada ao Redis a cada lote (cerca de 1 ms na mesma região) e o `fetch-strategies` passa a depender do Redis.
 
 ## Relacionados
 
