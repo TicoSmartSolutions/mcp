@@ -1,5 +1,7 @@
 # Débitos veiculares
 
+> **Referência para melhorias futuras:** a primeira entrega usa só a placa, os débitos de IPVA e multa com as regras do [task.pdf](task.pdf) para todo o país, e provedores simulados (mocks). As fontes, regras por estado, gateways, antifraude e bancos descritos aqui servem de base para quando as integrações reais entrarem (ver [Melhorias futuras](../README.md#melhorias-futuras)).
+
 Guia sobre debitos veículares no Brasil
 
 ## Conceitos (1 minuto)
