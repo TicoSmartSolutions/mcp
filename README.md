@@ -4,7 +4,7 @@
 
 Plataforma para consultar e pagar débitos veiculares (IPVA e multas). O cliente informa a placa, vê os débitos com juros por atraso, simula o pagamento (PIX com desconto ou cartão em até 12x), escolhe o que pagar (tudo, só o IPVA ou só as multas) e paga. Depois, a empresa paga o órgão pelo cliente. Esse último passo é a **liquidação**.
 
-É a solução do teste técnico descrito em [docs/task.pdf](docs/task.pdf). Os provedores de consulta e de pagamento (gateways, antifraude e bancos) são **simulados** (mocks): servem para rodar o fluxo completo e mostrar os padrões de projeto, sem contrato nem custo com parceiros reais.
+É a solução do teste técnico descrito em [docs/task.pdf](docs/task.pdf). Os provedores de consulta e de pagamento (gateways, antifraude e bancos) são **simulados** (mocks): servem para rodar o fluxo completo, sem contrato nem custo com parceiros reais.
 
 Este repositório (`mcp`) também guarda a organização de IA do projeto: a arquitetura global no [AGENTS.md](AGENTS.md) e os agentes, skills e instruções em [.github/](.github/).
 
@@ -29,7 +29,7 @@ Os detalhes de cada um ficam no `AGENTS.md` do próprio repositório. O `backoff
 
 Pré-requisitos: Git, Docker e Docker Compose.
 
-1. Clone todos os repositórios lado a lado, na mesma pasta.
+1. Clone todos os repositórios lado a lado, na mesma pasta ou workspace.
 2. Copie `infrastructure/local/.env.example` para `infrastructure/local/.env`.
 3. Suba o ambiente com `docker compose -f infrastructure/local/docker-compose.yml up --build`. Sobem os serviços, o RabbitMQ, o PostgreSQL, o Redis e os provedores simulados. Na subida, cada API cria as próprias tabelas.
 4. Consulte uma placa pelo `frontend-web` ou direto no `api-gateway`, com o corpo `{"placa": "ABC1234"}`.
@@ -47,7 +47,7 @@ Testes: cada repositório roda os seus testes automatizados. Os números do [tas
 - **Data de referência por relógio injetável**, nunca a data do sistema direto. Nos testes, 2024-05-10.
 - **Dinheiro em decimal**, com 2 casas e arredondamento "meio para cima".
 - **Filas com RabbitMQ**, outbox (grava o evento junto com o status, para não perder nenhum dos dois) e idempotência (processar de novo nunca cobra nem paga duas vezes).
-- **Um banco só:** PostgreSQL, com um schema por API, inclusive para configurações e respostas brutas dos provedores (em JSONB). O Redis é só cache e contador de rate limit.
+- **Um banco só por enquanto:** PostgreSQL, com um schema por API, inclusive para configurações e respostas brutas dos provedores (em JSONB). O Redis é só cache e contador de rate limit.
 - **SQLAlchemy como ORM**, sem migrations: cada API cria as tabelas na subida, a partir dos modelos.
 - **Configuração com valor padrão:** taxas, desconto do PIX e parcelas ficam numa tabela de configuração. Sem configuração, valem os valores do teste.
 - **Observabilidade:** logs estruturados em JSON, com o `trace_id` passando por HTTP (cabeçalho `traceparent`) e pelas filas. Traces, métricas e alertas ficam para depois.
@@ -77,16 +77,16 @@ Testes: cada repositório roda os seus testes automatizados. Os números do [tas
 | Escolha | Ganho | Custo |
 |---|---|---|
 | Vários serviços e filas, em vez de um serviço só | Mostra isolamento, extensibilidade e fallback como num sistema real | Mais peças para subir e entender; compensado por subir tudo com um comando |
-| Consulta por fila, com protocolo e long polling (espera de alguns segundos pela resposta) | Provedor lento não trava a API | O app às vezes recebe só o protocolo e precisa acompanhar |
-| Acompanhar o protocolo e o pedido perguntando de tempos em tempos (polling) | Sem Firestore nem push | Mais chamadas e atraso de alguns segundos para ver o status novo |
-| Tudo no PostgreSQL, inclusive respostas brutas em JSONB | Um banco só para subir, fazer backup e consultar | Tabelas crescem com respostas grandes; GCS e banco NoSQL ficam para depois |
-| SQLAlchemy criando as tabelas na subida, sem migrations | Menos peças e nada para rodar antes de subir | Mudar uma tabela que já existe exige recriar o banco local |
-| Só logs com `trace_id`, sem OpenTelemetry, Jaeger nem métricas | Menos peças para subir | Seguir a jornada é filtrar logs, sem gráfico do trace, painel nem alerta |
-| Só RabbitMQ, sem nuvem | Roda inteiro na máquina, sem conta no GCP | Não há ambiente de produção; as interfaces já permitem trocar por Pub/Sub |
+| Consulta por fila, com protocolo e long polling (espera de alguns segundos pela resposta) | Provedor lento não trava a API | O app às vezes recebe só o protocolo e precisa acompanhar. Futuramente teremos um banco real time para isso. Ex (firestore) |
+| Acompanhar o protocolo e o pedido perguntando de tempos em tempos (polling) | Sem serviços de terceiros | Mais chamadas e atraso de alguns segundos para ver o status novo. Futuramente teremos um banco real time para isso. Ex (firestore e push) |
+| Tudo no PostgreSQL, inclusive respostas brutas em JSONB | Um banco só para subir, fazer backup e consultar | Tabelas crescem com respostas grandes; Futuramente essas respostas vão ficar em arquivos no GCS e armazenar o path em banco NoSQL junto com as configurações, o postgreSQL vai ficar somente com dados transacionais. |
+| SQLAlchemy criando as tabelas na subida, sem migrations | Menos peças e nada para rodar antes de subir | Mudar uma tabela que já existe exige recriar o banco local. Futuramente teremos migrations com o Alembic. |
+| Só logs com `trace_id`, sem OpenTelemetry, Jaeger nem métricas | Menos peças para subir | Seguir a jornada é filtrar logs, sem gráfico do trace, painel nem alerta. Está definido em melhorias futuras. |
+| Só RabbitMQ, sem nuvem | Roda inteiro na máquina, sem conta no GCP | Não há ambiente de produção; as interfaces já permitem trocar por Pub/Sub. Melhorias futuras. |
 | Provedores simulados | Fluxo completo, com falhas controladas, sem contrato nem custo | Não valida o comportamento real de DETRANs, gateways e bancos |
-| Mesmas regras para todo o país | Simples e fiel ao teste | Não trata as regras de cada estado |
+| Mesmas regras para todo o país | Simples e fiel ao teste | Não trata as regras de cada estado separadamente. |
 | Três opções de pagamento fixas | Fiel ao teste e sem regras de dependência entre débitos | O cliente não escolhe débito por débito |
-| Sem autenticação | Fiel ao teste (não é necessária) | Quem tem o protocolo vê a consulta; o rate limit é só por IP |
+| Sem autenticação | Fiel ao teste (não é necessária) | Quem tem o protocolo vê a consulta; o rate limit é só por IP. Melhorias futuras com autenticação usando Firebase Auth. |
 | Cartão calculado pela fórmula do teste | Segue a regra escrita (2,5% ao mês, composto) | Os valores diferem da saída de exemplo do PDF (ex.: `TOTAL` em 6x dá 455,36, e o exemplo mostra 417,81), que não bate com nenhum modelo de juros de 2,5% |
 
 ## Melhorias futuras
@@ -124,7 +124,7 @@ A referência dessas regras está em [docs/debitos-veiculares.md](docs/debitos-v
 ### Dados
 
 - **Banco NoSQL** (Firestore ou MongoDB) para os logs de negócio, que hoje não são guardados, e para configurações flexíveis.
-- **Arquivos grandes no Cloud Storage (GCS):** as respostas brutas dos provedores viram arquivos JSON, e o PostgreSQL guarda só o caminho (path) de cada arquivo.
+- **Arquivos grandes no Cloud Storage (GCS):** as respostas brutas dos provedores viram arquivos JSON, e o PostgreSQL ou MongoDB guarda só o caminho (path) de cada arquivo.
 - **BigQuery** com o histórico permanente dos eventos, para análise e conciliação.
 - **Migrations** do banco (ex.: Alembic, que trabalha com o SQLAlchemy), para mudar as tabelas sem recriar o banco.
 
@@ -140,7 +140,7 @@ A referência dessas regras está em [docs/debitos-veiculares.md](docs/debitos-v
 
 - **Pub/Sub e Cloud Tasks** no lugar do RabbitMQ em produção, com novos Adapters de `MessageBus` e `Scheduler`.
 - **Infraestrutura como código** com Terraform no GCP: Load Balancer com Cloud Armor, PostgreSQL gerenciado, Memorystore for Redis, Secret Manager e Firebase Hosting para o `frontend-web`.
-- **Kubernetes no GKE:** um deploy por serviço, escalando pelo tamanho da fila.
+- **Kubernetes no GKE:** um deploy por serviço, escalando pelo tamanho da fila, outra opção é o Cloud Run.
 - **CI/CD no GitHub Actions:** testes e build a cada pull request e deploy a cada merge na `main`, com autenticação no GCP por Workload Identity Federation (sem chave guardada no GitHub). Falta definir quantos ambientes além de produção (ex.: homologação).
 
 ## Relacionados

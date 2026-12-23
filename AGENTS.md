@@ -45,12 +45,12 @@ Desejáveis (o teste chama de "seria bacana"), tratados como parte da entrega:
 Regras gerais:
 
 - **Entrada:** só a placa, como no teste: `{"placa": "ABC1234"}`. As mesmas regras valem para todo o país; a UF e as regras de cada estado são melhoria futura.
-- **Tipos de débito:** `IPVA` e `MULTA`.
+- **Tipos de débito:** `IPVA` e `MULTA`. Os outros tipos de debitos estão em melhorias futuras.
 - **Data atual fixa nos testes:** 2024-05-10. O cálculo recebe a data de referência por um relógio injetável, nunca lê a data do sistema direto.
 - **Dinheiro** em decimal (nunca ponto flutuante), com 2 casas e arredondamento "meio para cima" (ex.: 255,425 vira 255,43), como nos exemplos do PDF.
-- **Configuração com valor padrão:** taxas de juros, desconto do PIX, juros e máximo de parcelas do cartão, prazo do cache, validade da consulta e configuração dos fetchers ficam no PostgreSQL, numa tabela de configuração da API dona. Se não houver configuração, vale o valor padrão do código (os valores do teste). Editar a configuração por tela é melhoria futura (backoffice).
+- **Configuração com valor padrão:** taxas de juros, desconto do PIX, juros e máximo de parcelas do cartão, prazo do cache, validade da consulta e configuração dos fetchers ficam no PostgreSQL, numa tabela de configuração da API dona. Se não houver configuração, vale o valor padrão do código (os valores do teste). Editar a configuração por tela e utilizar outros tipos de banco para as configurações são melhorias futuras (backoffice, mongodb e bigquery).
 - **Provedores simulados (mocks):** os provedores de consulta e de boleto (Provedor A e Provedor B), os gateways de pagamento, o antifraude e os bancos liquidantes são simulados. Eles rodam o fluxo completo e podem simular falhas por configuração. As integrações reais são melhoria futura.
-- **Escopo da primeira entrega:** todos os serviços rodando localmente com Docker Compose (RabbitMQ, PostgreSQL e Redis), sem autenticação. O teste não exige banco, autenticação nem interface. Detalhes no [AGENTS.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md). O que ficou de fora está em [Melhorias futuras](README.md#melhorias-futuras).
+- **Escopo da primeira entrega:** todos os serviços rodando localmente com Docker Compose (RabbitMQ, PostgreSQL e Redis), sem autenticação. O teste não exige banco, autenticação nem interface, porém alguns serão implementados. Detalhes no [AGENTS.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md). O que ficou de fora está em [Melhorias futuras](README.md#melhorias-futuras).
 - **Ambiente:** só o local (Docker Compose). O código não depende do RabbitMQ direto, e sim das interfaces `MessageBus` e `Scheduler` (ver [Padrões comuns](#padrões-comuns)), para trocar por Pub/Sub e Cloud Tasks em produção sem mudar as regras.
 - **Entrega:** repositório Git com README contendo como rodar, decisões técnicas, trade-offs e melhorias futuras ([README.md](README.md)).
 - **Apresentação:** o projeto será alterado ao vivo com ajuda de IA. Por isso os `AGENTS.md` devem estar sempre atualizados.
@@ -102,7 +102,7 @@ flowchart LR
     payStrategies --> payProviders
 ```
 
-O `frontend-web` acompanha o protocolo da consulta e o status do pedido perguntando ao `api-gateway` de tempos em tempos (polling).
+O `frontend-web` acompanha o protocolo da consulta e o status do pedido perguntando ao `api-gateway` de tempos em tempos (polling). Em melhorias futuras iremos implementar um banco real time como o firestore para acompanhamento de status.
 
 Acesso a dados:
 
