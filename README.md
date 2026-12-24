@@ -8,7 +8,7 @@ Plataforma para consultar e pagar débitos veiculares (IPVA e multas). O cliente
 
 Este repositório (`mcp`) também guarda a organização de IA do projeto: a arquitetura global no [AGENTS.md](AGENTS.md) e os agentes, skills e instruções em [.github/](.github/).
 
-> **Situação:** arquitetura **planejada**. Os repositórios dos serviços ainda estão vazios, então os passos de [Como rodar](#como-rodar) são os previstos.
+> **Situação:** primeira entrega **implementada**. Todos os serviços existem e sobem juntos com um comando (veja [Como rodar](#como-rodar)). Os provedores externos são simulados. O que ficou de fora está em [Melhorias futuras](#melhorias-futuras) e as limitações conhecidas estão em [Limitações conhecidas](#limitações-conhecidas).
 
 ## Serviços
 
@@ -20,37 +20,105 @@ Este repositório (`mcp`) também guarda a organização de IA do projeto: a arq
 | `payments-api` | Dona do pedido: simulação, cobrança e liquidação de cada débito. |
 | `fetcher-orchestrator-api` | Escolhe o provedor de consulta e a política de retry, com fallback. |
 | `fetch-strategies` | Executa a consulta e o boleto nos provedores simulados (Provedor A em JSON e Provedor B em XML). |
-| `payment-strategies` | Executa o antifraude, a cobrança e a liquidação nos parceiros simulados. |
-| `infrastructure` | Sobe tudo na máquina com Docker Compose. |
+| `payment-strategies` | Executa o antifraude, a cobrança (`checkout`) e a liquidação (`settlement-worker`) nos parceiros simulados. |
+| `infrastructure` | Sobe tudo na máquina com Docker Compose e traz os provedores simulados (`mocks/`). |
+| `vehicle-debts-common` | Biblioteca Python comum, não é um serviço: dinheiro, relógio, placa, logs, mensageria, resiliência, contratos entre serviços e persistência (outbox, inbox e configuração). |
 
-Os detalhes de cada um ficam no `AGENTS.md` do próprio repositório. O `backoffice-api` e a `vehicle-service-api` são propostas para depois (ver [Melhorias futuras](#melhorias-futuras)).
+Os detalhes de cada um ficam no `AGENTS.md` e no `README.md` do próprio repositório. O `backoffice-api` e a `vehicle-service-api` são propostas para depois (ver [Melhorias futuras](#melhorias-futuras)).
 
 ## Como rodar
 
-Pré-requisitos: Git, Docker e Docker Compose.
+Pré-requisitos: Git, Docker com Compose v2 (testado com Docker Desktop e Compose 5.x) e BuildKit (padrão). Sem Python nem Node na máquina: tudo roda em containers.
 
-1. Clone todos os repositórios lado a lado, na mesma pasta ou workspace.
-2. Copie `infrastructure/local/.env.example` para `infrastructure/local/.env`.
-3. Suba o ambiente com `docker compose -f infrastructure/local/docker-compose.yml up --build`. Sobem os serviços, o RabbitMQ, o PostgreSQL, o Redis e os provedores simulados. Na subida, cada API cria as próprias tabelas.
-4. Consulte uma placa pelo `frontend-web` ou direto no `api-gateway`, com o corpo `{"placa": "ABC1234"}`.
-5. Para ver o fallback, ligue no `.env` a falha simulada de um provedor (demora acima do timeout ou indisponibilidade) e consulte de novo.
+1. **Clone todos os repositórios lado a lado**, na mesma pasta ou workspace, **inclusive o `vehicle-debts-common`**. O Compose usa os repositórios vizinhos como contexto de build; sem a biblioteca comum ao lado, o build dos serviços Python falha.
 
-Testes: cada repositório roda os seus testes automatizados. Os números do [task.pdf](docs/task.pdf) são os testes de aceitação, com a data fixa de 2024-05-10.
+   ```text
+   workspace/
+   ├── api-gateway/
+   ├── debts-search-api/
+   ├── fetch-strategies/
+   ├── fetcher-orchestrator-api/
+   ├── frontend-web/
+   ├── infrastructure/
+   ├── payment-strategies/
+   ├── payments-api/
+   └── vehicle-debts-common/
+   ```
+
+2. **Copie o `.env`** (só na primeira vez; os segredos do exemplo são falsos e servem só para uso local):
+
+   ```bash
+   cp -n infrastructure/local/.env.example infrastructure/local/.env
+   ```
+
+3. **Suba tudo** com um comando:
+
+   ```bash
+   docker compose -f infrastructure/local/docker-compose.yml up -d --build --wait
+   ```
+
+   O primeiro build leva alguns minutos; depois, cerca de 35 s. O `--wait` só termina quando tudo está saudável. Sobem os serviços, o RabbitMQ, o PostgreSQL, o Redis e os provedores simulados. Cada API cria o próprio schema, as tabelas e a configuração padrão, e um job importa a topologia das filas: não há passo manual. (Dentro de `infrastructure/`, os mesmos comandos valem com o caminho `local/...`.)
+
+4. **Use** (tudo publicado só em `127.0.0.1`):
+
+   | O quê | Endereço |
+   |---|---|
+   | Site (`frontend-web`) | <http://localhost:5173> |
+   | API pública (`api-gateway`) | <http://localhost:8000> |
+   | Tokenização do cartão (simulada, chamada pelo navegador) | <http://localhost:8091> |
+   | Tela do RabbitMQ (usuário e senha no `.env`) | <http://localhost:15672> |
+
+   Para consultar direto na API, use a placa no corpo (com `REFERENCE_DATE=2024-05-10`, do `.env.example`, a resposta traz os números do [task.pdf](docs/task.pdf): IPVA 1500,00 → 1800,00 e MULTA 300,50 → 555,93):
+
+   ```bash
+   curl -s -X POST localhost:8000/api/v1/consultas -H 'Content-Type: application/json' -d '{"placa":"ABC1234"}'
+   ```
+
+   Se a busca demorar, a resposta é 202 com o `protocolo`; consulte `GET /api/v1/consultas/{protocolo}` até vir 200 (o site faz isso sozinho). Os passos de pedido com PIX e cartão, com `curl`, estão no [README do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/README.md#testar-os-fluxos-com-curl).
+
+5. **Veja o fallback.** Em `infrastructure/local/.env`, troque `MOCK_PROVIDER_A_FAILURE` para `unavailable` (ou `slow`), recrie só o mock com `docker compose -f infrastructure/local/docker-compose.yml up -d mock-providers` e consulte de novo: a resposta vem do Provedor B. Com `slow`, o `POST` devolve 202 depois de cerca de 5 s e o resultado chega em cerca de 6,5 s (3 s de timeout × 2 tentativas, depois o fallback). Os outros cenários (cartão recusado, banco fechado, PIX que não confirma) estão no mesmo README.
+
+6. **Siga uma jornada pelo `trace_id`.** Toda resposta traz o cabeçalho `X-Trace-Id`; os logs são JSON:
+
+   ```bash
+   docker compose -f infrastructure/local/docker-compose.yml logs --no-log-prefix | grep <trace_id>
+   ```
+
+7. **Pare** com `docker compose -f infrastructure/local/docker-compose.yml down` (mantém os dados) ou `down -v` (apaga o banco e as filas).
+
+Atenção:
+
+- Um débito só pode estar em um pedido ativo ou pago por vez (409 `DEBITO_JA_EM_PEDIDO`). Para repetir a demonstração, use **outra placa** (qualquer placa válida recebe os mesmos débitos; `ZZZ0000` devolve lista vazia) ou apague o volume com `down -v`.
+- Mudar uma tabela exige recriar o volume do PostgreSQL (sem migrations).
+- Se uma porta estiver ocupada, troque a variável `*_HOST_PORT` no `.env` (veja os comentários do `.env.example`).
+
+Testes: cada repositório roda os seus testes automatizados (veja o `README.md` de cada um). Os números do [task.pdf](docs/task.pdf) são os testes de aceitação, com a data fixa de 2024-05-10.
 
 ## Decisões técnicas
 
 - **Entrada só com a placa**, como no teste: `{"placa": "ABC1234"}`.
 - **APIs guardam o estado e executores só integram.** As APIs (`*-api`) são donas dos dados e decidem o próximo passo. Os executores (`*-strategies`) falam com os provedores e não guardam estado.
+- **Código comum numa biblioteca própria** (`vehicle-debts-common`), consumida sem registro de pacotes (contexto nomeado `common` no Docker). Os contratos entre serviços (eventos e DTOs) moram nela, para os serviços não divergirem.
 - **Cada provedor é um Adapter** registrado numa Factory. Um provedor novo é uma classe nova, sem mexer no resto.
 - **Fallback entre provedores:** o `fetcher-orchestrator-api` devolve o próximo provedor quando um falha, com retry, timeout e circuit breaker (desliga por um tempo o provedor que está falhando).
 - **Regras de negócio isoladas:** juros na `debts-search-api` e pagamento na `payments-api`, cada regra como uma Strategy.
-- **Data de referência por relógio injetável**, nunca a data do sistema direto. Nos testes, 2024-05-10.
-- **Dinheiro em decimal**, com 2 casas e arredondamento "meio para cima".
-- **Filas com RabbitMQ**, outbox (grava o evento junto com o status, para não perder nenhum dos dois) e idempotência (processar de novo nunca cobra nem paga duas vezes).
+- **Data de referência por relógio injetável**, nunca a data do sistema direto. No ambiente local vem de `REFERENCE_DATE` (`2024-05-10`); vale só para regra de negócio, enquanto prazos e agendamentos usam o relógio real.
+- **Dinheiro em decimal**, com 2 casas e arredondamento "meio para cima"; nunca `float` no processamento. Na borda pública o valor vira número JSON, então pode aparecer `1800.0`.
+- **Filas com RabbitMQ 4.4**, outbox (grava o evento junto com o status, para não perder nenhum dos dois) e idempotência (processar de novo nunca cobra nem paga duas vezes). A entrega agendada usa o recurso nativo do RabbitMQ 4.4 (header `x-opt-delivery-time`): o plugin de mensagens com atraso foi arquivado e não carrega nessa versão.
 - **Um banco só por enquanto:** PostgreSQL, com um schema por API, inclusive para configurações e respostas brutas dos provedores (em JSONB). O Redis é só cache e contador de rate limit.
 - **SQLAlchemy como ORM**, sem migrations: cada API cria as tabelas na subida, a partir dos modelos.
 - **Configuração com valor padrão:** taxas, desconto do PIX e parcelas ficam numa tabela de configuração. Sem configuração, valem os valores do teste.
 - **Observabilidade:** logs estruturados em JSON, com o `trace_id` passando por HTTP (cabeçalho `traceparent`) e pelas filas. Traces, métricas e alertas ficam para depois.
+- **Dois parceiros simulados de cada tipo**, para mostrar o fallback e o plano B: gateways `card-a`/`card-b` e `pix-a`/`pix-b`, antifraude `primary`/`secondary` e bancos `bank-a`/`bank-b`.
+- **Tokenização do cartão fora da rede interna:** o navegador tokeniza direto no gateway (o número do cartão nunca passa pelos nossos serviços). Por isso só a tokenização é publicada, na porta 8091 em `127.0.0.1`; os demais mocks ficam internos.
+- **Uma chamada para criar o pedido e pagar** (`POST /api/v1/pedidos`); `POST /api/v1/pedidos/{id}/pagamentos` serve só para uma nova tentativa (por exemplo, em outro gateway de cartão).
+- **Um item por vez em cada pedido:** o próximo débito só começa quando o atual fica liquidado ou em manual; um item agendado (por exemplo, banco fechado) segura a fila do pedido.
+- **Um débito, um pedido:** o mesmo débito não pode estar em dois pedidos ativos ou pagos (409).
+- **Nunca cobrar nem pagar duas vezes:** na cobrança, a tentativa tem chave de idempotência; se o resultado é desconhecido, o gateway é consultado antes de qualquer nova cobrança e, se a consulta falha, nada é cobrado de novo (`payment_outcome_unknown`). Na liquidação, o item é consultado pela chave em todos os bancos, e um resultado incerto **nunca** vai para o plano B: o item é reagendado.
+- **Liquidação com plano B por tipo de débito** (`config/banks.yaml`): IPVA tenta o `bank-a` e depois o `bank-b`; MULTA, o contrário. Resposta 409 do banco (fechado, desligado ou sem saldo) passa ao próximo banco; 422 (rejeição definitiva) vai para manual.
+- **Dinheiro pago nunca some:** falha definitiva de liquidação deixa o item em manual, com o motivo, sem desfazer o pagamento do cliente.
+
+Os contratos (HTTP, eventos, estados e valores padrão) e a tabela completa de decisões estão no [AGENTS.md](AGENTS.md#contratos).
 
 ### Padrões de projeto
 
@@ -89,6 +157,27 @@ Testes: cada repositório roda os seus testes automatizados. Os números do [tas
 | Três opções de pagamento fixas | Fiel ao teste e sem regras de dependência entre débitos | O cliente não escolhe débito por débito |
 | Sem autenticação | Fiel ao teste (não é necessária) | Quem tem o protocolo vê a consulta; o rate limit é só por IP. Melhorias futuras com autenticação usando Firebase Auth. |
 | Cartão calculado pela fórmula do teste | Segue a regra escrita (2,5% ao mês, composto) | Os valores diferem da saída de exemplo do PDF (ex.: `TOTAL` em 6x dá 455,36, e o exemplo mostra 417,81), que não bate com nenhum modelo de juros de 2,5% |
+| Reenvio da cobrança só consulta o gateway; nunca cobra de novo às cegas | Nunca há cobrança dupla, mesmo com timeout | Durante uma queda do gateway, o reenvio fica pendente até o gateway voltar |
+| Resultado incerto na liquidação é reagendado, nunca vai para o plano B | Nunca se paga o mesmo débito em dois bancos | A liquidação pode demorar mais (espera de 1 minuto ou mais) |
+| Um item por vez em cada pedido, com o item agendado segurando a fila | Ordem simples e sem corrida entre itens do mesmo pedido | Um banco fechado atrasa os débitos seguintes do mesmo pedido |
+| Dinheiro decimal por dentro e número JSON na borda pública | Nenhuma conta com `float`; o formato do PDF é preservado | O número pode perder o zero final (`1800.0`, `300.5`) |
+| Tokenização do cartão publicada em `127.0.0.1:8091`, fora da rede interna | O número do cartão nunca passa pelos nossos serviços | Um segundo ponto de entrada no ambiente local (só para a tokenização simulada) |
+| Entrega agendada nativa do RabbitMQ 4.4, sem plugin | Menos peças; o plugin antigo não funciona mais | Prende o ambiente local ao RabbitMQ 4.4+ (o `Scheduler` é uma porta, então outro broker troca o Adapter) |
+
+## Limitações conhecidas
+
+Pontos que a primeira entrega não resolve, registrados com honestidade:
+
+- **Outbox e inbox nunca são limpos:** as linhas já publicadas e processadas ficam nas tabelas e só crescem. A limpeza periódica é melhoria futura.
+- **Rate limit por IP no Docker Desktop:** o gateway usa o IP da conexão (não confia no `X-Forwarded-For`) e, no Docker Desktop, todo o tráfego do navegador pode chegar com o mesmo IP da ponte do Docker. Na prática o limite (120 por minuto) vale para a máquina inteira; aumente `RATE_LIMIT_PER_MINUTE` se precisar.
+- **Pagamento sem resposta:** quando o gateway não responde, o pedido fica em confirmação e o sistema consulta a cobrança, sem cobrar de novo, até ter a resposta. Enquanto isso o pedido não expira nem aceita outro pagamento. Conciliação manual e estorno ficam para o backoffice.
+- **Circuit breaker do orquestrador:** a reserva da sonda do estado "meio aberto" é por réplica; com N réplicas pode haver até N sondas ao mesmo tempo.
+- **Long polling só na consulta** do `debts-search-api` (`POST`); o resto é polling, a cada 2 s no site.
+- **Sem autenticação** na primeira entrega: quem tem o protocolo ou o id do pedido vê os dados.
+- **Rate limit dos fetchers** dividido por pod, em memória (ver a melhoria futura de rate limit compartilhado).
+- **Sem migrations:** mudar uma tabela exige recriar o volume do PostgreSQL.
+- **Pedido não pago bloqueia os débitos:** um pedido aguardando pagamento reserva os débitos por 30 minutos. Como não há login, quem sabe a placa pode criar pedidos sem pagar e impedir o dono de pagar nesse período. A solução depende de autenticação (melhoria futura).
+- **Banco liquidante inacessível:** se o sistema não consegue consultar um banco, não há como saber se ele já pagou o item. Para nunca pagar duas vezes, o item é reagendado (sem usar o plano B) e, esgotadas as tentativas, vai para `MANUAL`.
 
 ## Melhorias futuras
 

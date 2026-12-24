@@ -8,7 +8,9 @@ Plataforma para consultar, parcelar e pagar débitos veiculares (IPVA e multas).
 
 Este documento trata só do que é comum a todos os serviços: como eles se comunicam, os eventos, os dados e as regras de observabilidade, confiabilidade e desempenho. O detalhe de cada serviço fica no `AGENTS.md` do próprio repositório (veja [Serviços](#serviços)). Como rodar, decisões técnicas, trade-offs e melhorias futuras ficam no [README.md](README.md).
 
-Esta é a arquitetura **planejada**: os repositórios ainda estão vazios. Os padrões de projeto seguem [design-patterns.instructions.md](.github/instructions/design-patterns.instructions.md).
+Esta é a arquitetura **implementada** na primeira entrega: todos os serviços existem e sobem juntos com um comando (ver [Como rodar](README.md#como-rodar)). Se um `AGENTS.md` de serviço contradizer o código, o código vale e o documento deve ser corrigido. Os padrões de projeto seguem [design-patterns.instructions.md](.github/instructions/design-patterns.instructions.md).
+
+O repositório `mcp` só tem documentação e a organização de IA (`.github/`): a arquitetura global fica aqui, o passo a passo e as decisões no [README.md](README.md).
 
 ### Princípios
 
@@ -46,11 +48,11 @@ Regras gerais:
 
 - **Entrada:** só a placa, como no teste: `{"placa": "ABC1234"}`. As mesmas regras valem para todo o país; a UF e as regras de cada estado são melhoria futura.
 - **Tipos de débito:** `IPVA` e `MULTA`. Os outros tipos de debitos estão em melhorias futuras.
-- **Data atual fixa nos testes:** 2024-05-10. O cálculo recebe a data de referência por um relógio injetável, nunca lê a data do sistema direto.
-- **Dinheiro** em decimal (nunca ponto flutuante), com 2 casas e arredondamento "meio para cima" (ex.: 255,425 vira 255,43), como nos exemplos do PDF.
+- **Data de referência:** o cálculo recebe a data por um relógio injetável, nunca lê a data do sistema direto. No ambiente local ela vem da variável `REFERENCE_DATE` (`2024-05-10` no `.env.example`, a data dos testes); vazia, vale a data real em `America/Sao_Paulo`. Vale só para regra de negócio (juros, dias de atraso, validade de datas): TTL do cache, expiração do pedido e agendamento usam sempre o relógio real.
+- **Dinheiro** em decimal (nunca ponto flutuante), com 2 casas e arredondamento "meio para cima" (ex.: 255,425 vira 255,43), como nos exemplos do PDF. Nenhum serviço calcula dinheiro com `float`: nos eventos e nas chamadas internas o valor viaja como texto (`"1800.00"`) e só na borda pública vira número JSON. Por isso um número público pode aparecer sem o zero final (`1800.0`, `300.5`): o valor está certo, só não preserva zeros à direita.
 - **Configuração com valor padrão:** taxas de juros, desconto do PIX, juros e máximo de parcelas do cartão, prazo do cache, validade da consulta e configuração dos fetchers ficam no PostgreSQL, numa tabela de configuração da API dona. Se não houver configuração, vale o valor padrão do código (os valores do teste). Editar a configuração por tela e utilizar outros tipos de banco para as configurações são melhorias futuras (backoffice, mongodb e bigquery).
 - **Provedores simulados (mocks):** os provedores de consulta e de boleto (Provedor A e Provedor B), os gateways de pagamento, o antifraude e os bancos liquidantes são simulados. Eles rodam o fluxo completo e podem simular falhas por configuração. As integrações reais são melhoria futura.
-- **Escopo da primeira entrega:** todos os serviços rodando localmente com Docker Compose (RabbitMQ, PostgreSQL e Redis), sem autenticação. O teste não exige banco, autenticação nem interface, porém alguns serão implementados. Detalhes no [AGENTS.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md). O que ficou de fora está em [Melhorias futuras](README.md#melhorias-futuras).
+- **Escopo da primeira entrega:** todos os serviços rodando localmente com Docker Compose (RabbitMQ, PostgreSQL e Redis), sem autenticação. O teste não exige banco, autenticação nem interface; banco e interface foram implementados, autenticação não. Detalhes no [AGENTS.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md). O que ficou de fora está em [Melhorias futuras](README.md#melhorias-futuras).
 - **Ambiente:** só o local (Docker Compose). O código não depende do RabbitMQ direto, e sim das interfaces `MessageBus` e `Scheduler` (ver [Padrões comuns](#padrões-comuns)), para trocar por Pub/Sub e Cloud Tasks em produção sem mudar as regras.
 - **Entrega:** repositório Git com README contendo como rodar, decisões técnicas, trade-offs e melhorias futuras ([README.md](README.md)).
 - **Apresentação:** o projeto será alterado ao vivo com ajuda de IA. Por isso os `AGENTS.md` devem estar sempre atualizados.
@@ -127,7 +129,10 @@ Acesso a dados:
 | `fetcher-orchestrator-api` | Decide qual fetcher executar e devolve o rate limit, o timeout e a política de retry. | [AGENTS.md](https://github.com/TicoSmartSolutions/fetcher-orchestrator-api/blob/main/AGENTS.md) |
 | `fetch-strategies` | Executa os fetchers de consulta e de boleto nos provedores simulados. | [AGENTS.md](https://github.com/TicoSmartSolutions/fetch-strategies/blob/main/AGENTS.md) |
 | `payment-strategies` | Executa antifraude, cobrança nos gateways e liquidação, com parceiros simulados. | [AGENTS.md](https://github.com/TicoSmartSolutions/payment-strategies/blob/main/AGENTS.md) |
-| `infrastructure` | Sobe o ambiente local com Docker Compose: filas, bancos e provedores simulados. | [AGENTS.md](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md) |
+| `infrastructure` | Sobe o ambiente local com Docker Compose: filas, bancos e provedores simulados (`mocks/`). | [AGENTS.md](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md) |
+| `vehicle-debts-common` | Biblioteca Python comum (não é um serviço): dinheiro, relógio, placa, logs e `trace_id`, portas e Adapters de mensageria, resiliência, contratos entre serviços, outbox, inbox e configuração em memória. | [AGENTS.md](https://github.com/TicoSmartSolutions/vehicle-debts-common/blob/main/AGENTS.md) |
+
+**`vehicle-debts-common`.** A dependência é de mão única (serviços → biblioteca) e a biblioteca não conhece nenhum serviço. É dela que vêm os contratos (eventos e DTOs), para os serviços não divergirem. Os serviços a consomem sem registro de pacotes: localmente com `pip install -e ../vehicle-debts-common` e, no Docker, pelo contexto nomeado `common` (`additional_contexts` no Compose e `COPY --from=common` no `Dockerfile`). Por isso os repositórios precisam estar clonados lado a lado. Mudou um contrato? Atualize o modelo na biblioteca, o `README` dela e os serviços na mesma entrega; campo novo entra como opcional.
 
 Propostas para depois (ver [Melhorias futuras](README.md#melhorias-futuras)): [`backoffice-api`](https://github.com/TicoSmartSolutions/backoffice-api/blob/main/AGENTS.md) (painel interno) e [`vehicle-service-api`](https://github.com/TicoSmartSolutions/vehicle-service-api/blob/main/AGENTS.md) (serviços do veículo, como o CRLV).
 
@@ -142,7 +147,7 @@ Cada serviço descreve seus padrões no próprio `AGENTS.md`. Estes valem para t
 | Rotas finas, com um serviço por caso de uso | **Facade** |
 | Mudanças de status disparam logs (e, no futuro, métricas) sem acoplar quem publica a quem reage | **Observer** |
 | Gravar o status e publicar o evento sem perder nenhum dos dois | **Outbox** |
-| Publicar, consumir e agendar mensagens sem depender do RabbitMQ no código | **Port + Adapter**: interfaces `MessageBus` (publicar e consumir) e `Scheduler` (entrega agendada). Uma **Factory** escolhe o Adapter pela variável `MESSAGE_BROKER`. Na primeira entrega só existe o `rabbitmq`; o `pubsub` (Pub/Sub e Cloud Tasks) é melhoria futura. |
+| Publicar, consumir e agendar mensagens sem depender do RabbitMQ no código | **Port + Adapter**: interfaces `MessageBus` (publicar e consumir) e `Scheduler` (entrega agendada). Uma **Factory** escolhe o Adapter pela variável `MESSAGE_BROKER`. Na primeira entrega o único broker real é o `rabbitmq` (existe também o `memory`, só para testes); o `pubsub` (Pub/Sub e Cloud Tasks) é melhoria futura. |
 | Parâmetros de cálculo configuráveis, com valor padrão no código | **Proxy** (configuração do PostgreSQL em memória, com atualização periódica), que devolve o padrão quando não há configuração |
 
 ### Fluxos
@@ -230,6 +235,10 @@ sequenceDiagram
 
 Os status de cada item na liquidação estão no [AGENTS.md da payments-api](https://github.com/TicoSmartSolutions/payments-api/blob/main/AGENTS.md).
 
+**Cobrança sem dupla cobrança.** Cada tentativa de cobrança tem um `attempt_id` (a chave de idempotência do checkout). Se o checkout demora e o resultado fica desconhecido, a `payments-api` deixa a tentativa `PENDENTE` e **só reenvia se o cliente repetir o pedido** (o frontend repete só em erro de rede, com a mesma `Idempotency-Key`). No reenvio, o contrato do checkout leva `resend=true`: o `payment-strategies` consulta primeiro a cobrança pela chave. Se ela existe, devolve o resultado dela; se a consulta falha, responde `GATEWAY_UNAVAILABLE` com `reason=payment_outcome_unknown` e **sem** `next_gateway`, para nunca cobrar de novo às cegas. O custo: durante uma queda do gateway, o reenvio continua pendente.
+
+**Liquidação de um item (`payment-strategies`).** O comando `settlement.requested` passa por uma cadeia de verificações, sempre nesta ordem: (1) **item já liquidado?** (consulta, em todos os bancos do plano, o pagamento pela chave `item_id`), (2) **horário bancário**, (3) **banco ativo e com saldo**. Os bancos que passam são tentados na ordem do plano do tipo de débito, em `config/banks.yaml`: `IPVA` em `bank-a` e depois `bank-b`; `MULTA` na ordem inversa. Resposta `409` do banco (fechado, desligado ou sem saldo) segue para o próximo banco; `422` (rejeição definitiva) vai para **manual**. Se o resultado de um pagamento é incerto (timeout, resposta ilegível), consulta-se o pagamento pela chave; se continua incerto, o resultado é `RESCHEDULE` com o motivo `payment_outcome_uncertain` e **nunca** se paga no plano B, para não pagar o item duas vezes.
+
 ### Filas e eventos
 
 Cada nome abaixo é uma exchange do tipo `topic` no RabbitMQ. Cada consumidor tem a sua fila ligada à exchange. A configuração está no [AGENTS.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/AGENTS.md#ambiente-local-docker-compose).
@@ -242,10 +251,99 @@ Cada fila tem DLQ (fila de mensagens com erro, por dead-letter exchange). Ver e 
 | `debts.search.completed` | `fetch-strategies` | `debts-search-api` | Leva as respostas brutas dos provedores |
 | `bills.requested` | `payments-api` | `fetch-strategies` | Leva a família do fetcher da consulta e pede a reconsulta quente |
 | `bills.completed` | `fetch-strategies` | `payments-api` | Leva as respostas brutas dos provedores |
-| `settlement.requested` | `payments-api` | `payment-strategies` | Distribuída por hash do protocolo, com um consumidor ativo por fila, para não liquidar dois itens do mesmo pedido ao mesmo tempo |
+| `settlement.requested` | `payments-api` | `payment-strategies` | Distribuída por hash do protocolo (exchange `x-consistent-hash`) em 4 filas, cada uma com um consumidor ativo, para não liquidar dois itens do mesmo pedido ao mesmo tempo |
 | `settlement.completed` | `payment-strategies` | `payments-api` | Liquidado, reagendar ou manual |
 | `payment.status_changed` | `payment-strategies` | `payments-api` | Webhooks dos gateways simulados: PIX pago, chargeback |
 | `fetcher.results` | `fetch-strategies` | `fetcher-orchestrator-api` | Alimenta o circuit breaker e os pesos |
+| `payments.item.retry` | `payments-api` | `payments-api` | Interna e agendada: nova tentativa de boleto ou de liquidação |
+| `payments.order.expiry` | `payments-api` | `payments-api` | Interna e agendada: expira o pedido sem pagamento em 30 min |
+| `payments.attempt.reconcile` | `payments-api` | `payments-api` | Interna e agendada: confere no checkout, sem cobrar, a tentativa sem resposta (a partir de 60 s) |
+
+Topologia (decisão 5): RabbitMQ 4.4 com filas `quorum` `<consumidor>.<exchange>`, `delivery-limit` 5 e uma `<fila>.dlq` por fila. A entrega agendada é nativa do RabbitMQ 4.4, pelo header `x-opt-delivery-time` (instante absoluto em milissegundos), **sem plugin**: o `delayed message exchange` foi arquivado e não carrega no RabbitMQ 4.3 em diante. A topologia é importada por um job do Compose (`rabbitmq-topology`), nunca pelo código dos serviços.
+
+### Contratos
+
+Os modelos estão em `vehicle-debts-common` (`contracts/`); os campos e valores abaixo são idênticos aos dele.
+
+**Mensagens.** Envelope `{event_id, type, occurred_at, data}`; header `traceparent`; chave de roteamento = `protocol_id`; dinheiro como texto. O `data` de cada evento é um modelo em `contracts/events.py`. Mensagem repetida (mesmo `event_id`) é ignorada pelo inbox do consumidor.
+
+**HTTP público (via `api-gateway`).** Erro padrão: `{"erro": {"codigo", "mensagem"}, "trace_id", "protocolo"?}`. Toda resposta leva `X-Trace-Id`. Toda API expõe `GET /health`.
+
+| Método e rota | Resposta |
+|---|---|
+| `POST /api/v1/consultas` (`{placa}`) | 200 `{protocolo, placa, debitos, resumo, pagamentos}`; 202 `{protocolo}` (ainda em andamento); 400; 429; 502 (provedores indisponíveis) |
+| `GET /api/v1/consultas/{protocolo}` | Igual ao `POST`; 404 |
+| `GET /api/v1/consultas/{protocolo}/pagamentos` | 200 `{opcoes}`; 404; 409 se pendente ou vencida |
+| `GET /api/v1/pagamentos/gateway-cartao` | 200 `{gateway}` |
+| `POST /api/v1/pedidos` + `Idempotency-Key` (`{protocolo, opcao, pagamento}`) | 201 `Pedido`; 409 (débito em outro pedido ou consulta vencida); 422 |
+| `POST /api/v1/pedidos/{id}/pagamentos` + `Idempotency-Key` (`pagamento`) | 200 `Pedido`; 409 se o estado não permite |
+| `GET /api/v1/pedidos/{id}` | 200 `Pedido`; 404 |
+| `POST /webhooks/{gateway}` (`X-Signature`, `X-Timestamp`) | 200; 401 |
+
+- `pagamento`: `{forma: "PIX"|"CARTAO_CREDITO", parcelas?, gateway?, token_cartao?}`; os três últimos são obrigatórios no cartão.
+- `Pedido`: `{pedido_id, protocolo, placa, opcao, status, valor_total, pagamento: {forma, parcelas?, valor_parcela?, pix_copia_e_cola?, expira_em?}, proximo_gateway?, confirmando_pagamento, motivo?, itens: [{tipo, valor, vencimento, status, motivo?}]}`. `confirmando_pagamento` é `true` enquanto o resultado da última cobrança é desconhecido.
+- `debitos[]` e `resumo`: exatamente os campos do [task.pdf](docs/task.pdf). `opcoes[]`: `{tipo, valor_base, pix: {total_com_desconto}, cartao_credito: {parcelas: [{quantidade, valor_parcela}]}}`.
+- Só os caminhos acima são públicos: `/internal/*` e qualquer outra rota dão 404 no gateway.
+
+**HTTP interno.** `debts-search-api`: `GET /internal/v1/consultas/{protocolo}` (débitos, fetcher, família e `provider_responded_at`). `fetcher-orchestrator-api`: `POST /internal/v1/fetchers/selection` (`{category, family?, tried}`; 200 com fetcher, timeout, rate limit e retry, ou 204). `checkout`: `GET /internal/v1/gateways/cartao?exclude=` e `POST /internal/v1/checkout` (`{order_id, protocol_id, attempt_id, amount, method, installments?, card_token?, gateway?, resend?}`, que responde `{status: APPROVED|DECLINED|PENDING_PIX|GATEWAY_UNAVAILABLE, gateway, gateway_payment_id?, pix_code?, expires_at?, next_gateway?, reason?}`); `GET /internal/v1/checkout/{attempt_id}?method=&gateway=` consulta a cobrança sem cobrar (mesma resposta, com `reason` `charge_not_found` ou `payment_outcome_unknown` quando não há cobrança confirmada).
+
+**Estados.**
+
+- Pedido: `AGUARDANDO_PAGAMENTO` → `RECUSADO` | `EXPIRADO` | `EM_LIQUIDACAO`; `EXPIRADO` → `EM_LIQUIDACAO` (PIX pago depois, débito livre) ou `PENDENCIA_MANUAL` (débito já em outro pedido); `EM_LIQUIDACAO` → `LIQUIDADO` | `PENDENCIA_MANUAL`. Chargeback grava `chargeback_at` e não muda o estado.
+- Item: `PENDENTE` → `GERANDO_BOLETO` → `PRONTO` → `LIQUIDANDO` → `LIQUIDADO`; `GERANDO_BOLETO` e `LIQUIDANDO` podem ir para `AGENDADO` ou `MANUAL`; `AGENDADO` volta para `GERANDO_BOLETO` (sem boleto) ou `PRONTO` (com boleto).
+- Consulta: `PENDENTE` → `CONCLUIDA` | `ERRO`.
+
+**Valores padrão** (guardados em tabela de configuração do dono, com o padrão no código):
+
+| Configuração | Padrão | Dono |
+|---|---|---|
+| Juros IPVA (por dia) / teto / juros MULTA (por dia) | 0,0033 / 0,20 / 0,01 | `debts-search-api` |
+| TTL do cache / long polling / prazo da busca | 600 s / 5 s / 30 s | `debts-search-api` |
+| Validade da consulta (maior que o TTL) | 1800 s | `payments-api` |
+| Desconto PIX / juros do cartão / máximo de parcelas | 0,05 / 0,025 / 12 | `payments-api` |
+| Expiração do pedido | 30 min | `payments-api` |
+| Tentativas de boleto e de liquidação / espera entre elas | 5 / 30 s, 2 min, 10 min, 30 min | `payments-api` |
+| Provedor A / B: prioridade, peso, rate limit | 1 / 2, 1, 120 por minuto | `fetcher-orchestrator-api` |
+| Timeout / tentativas / backoff base, máximo e jitter | 3 s / 2 / 200 ms, 1 s, 100 ms | `fetcher-orchestrator-api` |
+| Circuit breaker: falhas seguidas / aberto / sondas | 3 / 30 s / 1 | biblioteca comum |
+| Rate limit por IP: API / webhooks | 120 / 600 por minuto | `api-gateway` (variável de ambiente) |
+| Polling do frontend | 2 s | `frontend-web` |
+
+### Decisões da primeira entrega
+
+Decisões tomadas durante a implementação. O código é a fonte da verdade; se algo mudar, atualize esta tabela.
+
+| # | Decisão |
+|---|---|
+| 1 | O código comum fica num repositório próprio, o `vehicle-debts-common`. |
+| 2 | A simulação do cartão devolve todas as parcelas, de 1x ao máximo (12x). |
+| 3 | O mesmo débito (placa, tipo, vencimento e valor original) não pode estar em dois pedidos ativos ou pagos (409). Pedidos `RECUSADO` e `EXPIRADO` liberam o débito. |
+| 4 | `REFERENCE_DATE` fixa só a data de negócio (ver [Regras gerais](#requisitos-principais)). |
+| 5 | RabbitMQ 4.4 com filas `quorum` e entrega agendada nativa (`x-opt-delivery-time`), sem o plugin `delayed message exchange`, arquivado e incompatível com o RabbitMQ 4.3+. |
+| 6 | O frontend tokeniza o cartão direto no gateway, mas os mocks ficam na rede interna. Por isso um app só de tokenização, no mesmo container `mock-providers`, é publicado em `127.0.0.1:8091`; o resto segue interno, na `8090`. |
+| 7 | Há fallback e plano B, então há dois parceiros de cada tipo: gateways `card-a`/`card-b` e `pix-a`/`pix-b`, antifraude `primary`/`secondary` e bancos `bank-a`/`bank-b`. |
+| 8 | A saída de exemplo do PDF não bate com a fórmula do cartão; vale a fórmula (`valor_base × 1,025^n / n`). |
+| 9 | Estados do pedido e do item como na seção [Contratos](#contratos). |
+| 10 | Valores padrão de configuração como na tabela de [Contratos](#contratos). |
+| 11 | Consulta pendente vira HTTP 202 (só o `protocolo`) e erro dos provedores vira 502, sem campos novos além do `protocolo`. |
+| 12 | Se a consulta dá certo e a simulação falha, a resposta é 200 com `pagamentos: null`; o app tenta de novo pelo `GET`. |
+| 13 | Dinheiro no JSON público é número com até 2 casas (convertido só na borda, então pode aparecer `1800.0`); texto nos eventos e nas chamadas internas. |
+| 14 | Os mocks devolvem os débitos do PDF para qualquer placa válida; `ZZZ0000` devolve lista vazia. |
+| 15 | O próximo item do pedido só começa quando o atual fica `LIQUIDADO` ou `MANUAL`: `AGENDADO` segura a fila do pedido. |
+| 16 | A pasta do worker é `apps/settlement_worker` (importável em Python); o serviço do Compose segue `settlement-worker`. |
+| 17 | Criar o pedido e pagar é uma chamada só (`POST /api/v1/pedidos`); `POST /api/v1/pedidos/{id}/pagamentos` serve só para uma nova tentativa. |
+
+### Limitações conhecidas
+
+Registradas com honestidade; as melhorias estão em [Melhorias futuras](README.md#melhorias-futuras).
+
+- **Outbox e inbox nunca são limpos:** as linhas publicadas ficam nas tabelas (`published_at`), que só crescem. A limpeza periódica é melhoria futura.
+- **Rate limit por IP no Docker Desktop:** o gateway conta o IP do socket (nunca o `X-Forwarded-For`) e, no Docker Desktop, todo o tráfego do navegador pode chegar com o IP da ponte do Docker. Na prática o limite vale para a máquina inteira.
+- **Pagamento sem resposta:** quando o checkout ou o gateway não responde, a tentativa fica `PENDENTE` e o `payments-api` consulta a cobrança, sem cobrar, até ter a resposta (a partir de 60 s, com intervalos de até 10 min). Enquanto isso o pedido não expira nem aceita outro pagamento. Se o gateway ficar fora por muito tempo, o pedido segue aguardando; conciliação manual e estorno dependem do backoffice (melhorias futuras).
+- **Sondas do circuit breaker por réplica:** a reserva da sonda do estado meio aberto do orquestrador é por réplica; com N réplicas pode haver até N sondas.
+- **Long polling só na consulta:** só o `POST` da consulta na `debts-search-api` espera o resultado; o restante é polling.
+- **Sem autenticação:** quem tem o protocolo ou o id do pedido vê os dados. O limite de requisições é só por IP.
+- **Rate limit dos fetchers dividido por pod,** em memória (ver o [AGENTS.md do fetch-strategies](https://github.com/TicoSmartSolutions/fetch-strategies/blob/main/AGENTS.md#rate-limit)).
 
 ### Dados
 
@@ -266,8 +364,8 @@ Os logs de negócio não são guardados em banco: vão só para a saída padrão
 
 ### Confiabilidade
 
-- **Idempotência:** chave por protocolo e por item em toda chamada externa. Os consumidores ignoram mensagens repetidas.
-- **Outbox:** o evento é gravado na mesma transação que o status e publicado depois, para nada se perder entre o banco e a fila.
+- **Idempotência:** chave por protocolo e por item em toda chamada externa (`attempt_id` na cobrança, `item_id` na liquidação). Os consumidores ignoram mensagens repetidas. Dinheiro pago nunca é cobrado nem pago duas vezes: resultado incerto é consultado pela chave antes de qualquer nova tentativa.
+- **Outbox:** o evento é gravado na mesma transação que o status e publicado depois, para nada se perder entre o banco e a fila. A entrega é *at-least-once*, então todo consumidor usa o **inbox** (grava o `event_id` na mesma transação do efeito). As linhas de outbox e inbox ainda não são apagadas (ver [Limitações conhecidas](#limitações-conhecidas)).
 - **Retry em dois níveis:** retry curto no executor (segundos, com backoff e variação aleatória, dentro do prazo da operação) e reagendamento longo na API dona (ex.: próximo horário bancário), com entrega agendada pelo `Scheduler` (mensagem com atraso no RabbitMQ).
 - **Fallback com circuit breaker** em fetchers, gateways (só falha técnica) e bancos liquidantes.
 - **Bulkhead:** checkout separado da liquidação e pool de conexões por parceiro.
