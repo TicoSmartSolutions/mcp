@@ -123,7 +123,7 @@ Acesso a dados:
 | Serviço | Papel | Detalhes |
 |---|---|---|
 | `frontend-web` | Telas para consultar, simular e pagar. Na tela inicial também dá para buscar uma consulta pelo **protocolo** ("Já tem um protocolo?"). Enquanto a busca está pendente, mostra a mensagem da API e o protocolo e consulta a cada 2 s. O cartão é tokenizado no próprio frontend, pelo SDK (simulado) do gateway que a `payments-api` indicar; o número do cartão não passa pelos nossos serviços. | [AGENTS.md](https://github.com/TicoSmartSolutions/frontend-web/blob/main/AGENTS.md) |
-| `api-gateway` | Porta única das APIs. Cuida do rate limit, da validação básica e cria o `trace_id`. | [AGENTS.md](https://github.com/TicoSmartSolutions/api-gateway/blob/main/AGENTS.md) |
+| `api-gateway` | Porta única das APIs. Cuida do rate limit, da validação básica e cria o `trace_id` de cada requisição (que vira o da jornada quando ela tem protocolo). Registra o log na entrada (`request_received`) e no fim (`request_completed`). | [AGENTS.md](https://github.com/TicoSmartSolutions/api-gateway/blob/main/AGENTS.md) |
 | `debts-search-api` | Dona da consulta de débitos e do protocolo. Responde na hora, controla a entrega do resultado e registra o aviso de quem não o recebeu. | [AGENTS.md](https://github.com/TicoSmartSolutions/debts-search-api/blob/main/AGENTS.md) |
 | `payments-api` | Dona do pedido, do pagamento e do status de cada item até a liquidação. | [AGENTS.md](https://github.com/TicoSmartSolutions/payments-api/blob/main/AGENTS.md) |
 | `fetcher-orchestrator-api` | Decide qual fetcher executar e devolve o rate limit, o timeout (120 s na consulta de débitos, 3 s no boleto) e a política de retry. | [AGENTS.md](https://github.com/TicoSmartSolutions/fetcher-orchestrator-api/blob/main/AGENTS.md) |
@@ -236,9 +236,9 @@ sequenceDiagram
     K->>K: Antifraude e gateway
     K-->>P: Aprovado, recusado ou aguardando PIX
     P-->>C: Resultado
-    Note over K,P: PIX confirma depois, por webhook (payment.status_changed)
+    Note over K,P: PIX confirma depois, por webhook (payment.status_changed), que entra na mesma jornada pelo external_reference da cobrança
     loop Cada item, um por vez no mesmo pedido
-        P->>Q: bills.requested (família do fetcher e reconsulta quente)
+        P->>Q: bills.requested (família do fetcher, reconsulta quente e valor atualizado)
         Q->>D: Gera o boleto na mesma família de fetcher
         D->>Q: bills.completed
         Q->>P: Boleto
@@ -266,7 +266,7 @@ Cada fila tem DLQ (fila de mensagens com erro, por dead-letter exchange). Ver e 
 |---|---|---|---|
 | `debts.search.requested` | `debts-search-api` | `fetch-strategies` | |
 | `debts.search.completed` | `fetch-strategies` | `debts-search-api` | Leva as respostas brutas dos provedores |
-| `bills.requested` | `payments-api` | `fetch-strategies` | Leva a família do fetcher da consulta e pede a reconsulta quente |
+| `bills.requested` | `payments-api` | `fetch-strategies` | Leva a família do fetcher da consulta e pede a reconsulta quente. O débito leva `original_amount` e `updated_amount` (obrigatório): o boleto é pedido no valor atualizado. Provedor A: `debt.updated_amount` (JSON); Provedor B: `<updated_value>` (XML) |
 | `bills.completed` | `fetch-strategies` | `payments-api` | Leva as respostas brutas dos provedores |
 | `settlement.requested` | `payments-api` | `payment-strategies` | Distribuída por hash do protocolo (exchange `x-consistent-hash`) em 4 filas, cada uma com um consumidor ativo, para não liquidar dois itens do mesmo pedido ao mesmo tempo |
 | `settlement.completed` | `payment-strategies` | `payments-api` | Liquidado, reagendar ou manual |
@@ -282,9 +282,9 @@ Topologia (decisão 5): RabbitMQ 4.4 com filas `quorum` `<consumidor>.<exchange>
 
 Os modelos estão em `vehicle-debts-common` (`contracts/`); os campos e valores abaixo são idênticos aos dele.
 
-**Mensagens.** Envelope `{event_id, type, occurred_at, data}`; header `traceparent`; chave de roteamento = `protocol_id`; dinheiro como texto. O `data` de cada evento é um modelo em `contracts/events.py`. Mensagem repetida (mesmo `event_id`) é ignorada pelo inbox do consumidor.
+**Mensagens.** Envelope `{event_id, type, occurred_at, data}`; headers `traceparent` e `X-Protocol-Id` (este só quando há protocolo; quem consome entra na jornada com eles); chave de roteamento = `protocol_id`; dinheiro como texto. O `data` de cada evento é um modelo em `contracts/events.py`. Mensagem repetida (mesmo `event_id`) é ignorada pelo inbox do consumidor.
 
-**HTTP público (via `api-gateway`).** Erro padrão: `{"erro": {"codigo", "mensagem"}, "trace_id", "protocolo"?}`. Toda resposta leva `X-Trace-Id`. Toda API expõe `GET /health`.
+**HTTP público (via `api-gateway`).** Erro padrão: `{"erro": {"codigo", "mensagem"}, "trace_id", "protocolo"?}`. Toda resposta leva `X-Trace-Id` (o da jornada, quando há protocolo). Toda API expõe `GET /health`.
 
 | Método e rota | Resposta |
 |---|---|
@@ -295,7 +295,7 @@ Os modelos estão em `vehicle-debts-common` (`contracts/`); os campos e valores 
 | `POST /api/v1/pedidos` + `Idempotency-Key` (`{protocolo, opcao, pagamento}`) | 201 `Pedido`; 409 (débito em outro pedido ou consulta vencida); 422 |
 | `POST /api/v1/pedidos/{id}/pagamentos` + `Idempotency-Key` (`pagamento`) | 200 `Pedido`; 409 se o estado não permite |
 | `GET /api/v1/pedidos/{id}` | 200 `Pedido`; 404 |
-| `POST /webhooks/{gateway}` (`X-Signature`, `X-Timestamp`) | 200; 401 |
+| `POST /webhooks/{gateway}` (`X-Signature`, `X-Timestamp`) | 200; 401. O `external_reference` do corpo só é lido depois de conferir a assinatura; webhook sem ele continua aceito |
 
 - `pagamento`: `{forma: "PIX"|"CARTAO_CREDITO", parcelas?, gateway?, token_cartao?}`; os três últimos são obrigatórios no cartão.
 - `mensagem` do 202 (texto vindo da `debts-search-api`; o frontend não fixa nenhum deles): busca nova, "Em breve você será notificado quando seus débitos estiverem prontos."; busca já em andamento (nova consulta da placa ou `GET` do protocolo), "Sua consulta já está em andamento. Em breve você será notificado.".
@@ -304,7 +304,7 @@ Os modelos estão em `vehicle-debts-common` (`contracts/`); os campos e valores 
 - `debitos[]` e `resumo`: exatamente os campos do [task.pdf](docs/task.pdf). `opcoes[]`: `{tipo, valor_base, pix: {total_com_desconto}, cartao_credito: {parcelas: [{quantidade, valor_parcela}]}}`.
 - Só os caminhos acima são públicos: `/internal/*` e qualquer outra rota dão 404 no gateway.
 
-**HTTP interno.** `debts-search-api`: `GET /internal/v1/consultas/{protocolo}` (débitos, fetcher, família e `provider_responded_at`). `fetcher-orchestrator-api`: `POST /internal/v1/fetchers/selection` (`{category, family?, tried}`; 200 com fetcher, timeout, rate limit e retry, ou 204). `checkout`: `GET /internal/v1/gateways/cartao?exclude=` e `POST /internal/v1/checkout` (`{order_id, protocol_id, attempt_id, amount, method, installments?, card_token?, gateway?, resend?}`, que responde `{status: APPROVED|DECLINED|PENDING_PIX|GATEWAY_UNAVAILABLE, gateway, gateway_payment_id?, pix_code?, expires_at?, next_gateway?, reason?}`); `GET /internal/v1/checkout/{attempt_id}?method=&gateway=` consulta a cobrança sem cobrar (mesma resposta, com `reason` `charge_not_found` ou `payment_outcome_unknown` quando não há cobrança confirmada).
+**HTTP interno.** Entre serviços internos viaja também o `X-Protocol-Id`, só quando o cliente liga `propagate_protocol=True` na `build_http_client` (padrão desligado); chamada a parceiro leva só o `traceparent`, nunca o protocolo, porque ele dá acesso à placa e aos débitos. Quem chama uma API interna entra na jornada com o `X-Trace-Id` e o `X-Protocol-Id` da resposta (`join_from_response`). `debts-search-api`: `GET /internal/v1/consultas/{protocolo}` (débitos, fetcher, família e `provider_responded_at`). `fetcher-orchestrator-api`: `POST /internal/v1/fetchers/selection` (`{category, family?, tried}`; 200 com fetcher, timeout, rate limit e retry, ou 204). `checkout`: `GET /internal/v1/gateways/cartao?exclude=` e `POST /internal/v1/checkout` (`{order_id, protocol_id, attempt_id, amount, method, installments?, card_token?, gateway?, resend?}`, que responde `{status: APPROVED|DECLINED|PENDING_PIX|GATEWAY_UNAVAILABLE, gateway, gateway_payment_id?, pix_code?, expires_at?, next_gateway?, reason?}`); `GET /internal/v1/checkout/{attempt_id}?method=&gateway=` consulta a cobrança sem cobrar (mesma resposta, com `reason` `charge_not_found` ou `payment_outcome_unknown` quando não há cobrança confirmada).
 
 **Estados.**
 
@@ -360,6 +360,8 @@ Decisões tomadas durante a implementação. O código é a fonte da verdade; se
 | 17 | Criar o pedido e pagar é uma chamada só (`POST /api/v1/pedidos`); `POST /api/v1/pedidos/{id}/pagamentos` serve só para uma nova tentativa. |
 | 18 | A consulta de débitos espera um provedor lento por até 120 s antes do fallback; timeout não é repetido nessa consulta, e o boleto mantém 3 s. |
 | 19 | A notificação de quem saiu da página é decidida no servidor (resultado não entregue em 10 s) e hoje é só um log; e-mail e push dependem de login e contato (melhorias futuras). |
+| 20 | O boleto é pedido e conferido no valor atualizado do item (`updated_amount`, com juros). Se o boleto sai com outro valor, o item vai para `MANUAL` (`bill_amount_changed`, log `bill_amount_mismatch` em WARNING) e não é liquidado. |
+| 21 | As cobranças de PIX e de cartão levam `external_reference` = `<protocol_id>:<trace_id>`. O gateway devolve o valor no webhook, que entra na mesma jornada. Se o campo faltar, o webhook é aceito do mesmo jeito. |
 
 ### Limitações conhecidas
 
@@ -380,7 +382,7 @@ Registradas com honestidade; as melhorias estão em [Melhorias futuras](README.m
 
 | Banco | O que guarda |
 |---|---|
-| PostgreSQL | Único banco da primeira entrega. Cada API tem seu schema e não lê tabela de outra API. Guarda o protocolo idempotente (código que impede repetir a mesma operação), buscas, débitos, pedidos, itens, status, `trace_id` e a tabela outbox (eventos a publicar); as respostas brutas dos provedores, em JSONB, ligadas à busca ou ao item; e as configurações (parâmetros de cálculo, prazo do cache, validade da consulta, configuração dos fetchers e estado do circuit breaker). Acesso pelo SQLAlchemy (ORM). |
+| PostgreSQL | Único banco da primeira entrega. Cada API tem seu schema e não lê tabela de outra API. Guarda o protocolo idempotente (código que impede repetir a mesma operação), buscas, débitos, pedidos, itens, status, `trace_id` (em `search.protocols` há `id` e `trace_id`, um leva ao outro) e a tabela outbox (eventos a publicar); as respostas brutas dos provedores, em JSONB, ligadas à busca ou ao item; e as configurações (parâmetros de cálculo, prazo do cache, validade da consulta, configuração dos fetchers e estado do circuit breaker). Acesso pelo SQLAlchemy (ORM). |
 | Redis | Usado somente como cache: resultado da consulta por placa, com prazo de validade (TTL) configurado no PostgreSQL, e o contador de rate limit do `api-gateway`. |
 
 **Tabelas sem migrations:** na primeira entrega não há sistema de migrations. Cada API cria o próprio schema e as tabelas na subida, a partir dos modelos do SQLAlchemy (`create_all`), e grava a configuração padrão que faltar. Mudar uma tabela que já existe exige recriar o banco local. Migrations (ex.: Alembic) são melhoria futura.
@@ -391,9 +393,12 @@ Os logs de negócio não são guardados em banco: vão só para a saída padrão
 
 ### Observabilidade
 
-- **`trace_id` de ponta a ponta:** o `api-gateway` cria o `trace_id` (código que acompanha o pedido em todos os serviços) e o repassa no cabeçalho HTTP `traceparent` (padrão W3C). Nas filas, ele vai nos headers da mensagem no RabbitMQ. Cada serviço lê o `trace_id` que recebeu, repassa nas chamadas e mensagens seguintes e o grava junto do protocolo e do pedido. O código é próprio, sem biblioteca de tracing.
-- **Log estruturado** em JSON, na saída padrão, com campos padrão: `trace_id`, `protocol_id`, `fetcher`, `gateway`, `bank`, `attempt`. Filtrando os logs pelo `trace_id` ou pelo protocolo, dá para seguir toda a jornada: consulta, fetchers tentados, cobrança e liquidação. Dados pessoais e de cartão são mascarados (LGPD). O aviso de resultado não entregue é o log `search_notification` da `debts-search-api` (placa mascarada).
-- **Melhoria futura:** traces com OpenTelemetry e Jaeger, métricas técnicas e de negócio e alertas (ver [Melhorias futuras](README.md#melhorias-futuras)). Por usar o `traceparent`, o OpenTelemetry aproveita o `trace_id` que já existe.
+- **Um `trace_id` por jornada:** a jornada vai da consulta ao pagamento, aos boletos e à liquidação. O `trace_id` (código que acompanha o pedido em todos os serviços) é **só para desenvolvedores**. O **protocolo (`protocol_id`) é o identificador do usuário final**. São valores independentes, e um leva ao outro: as linhas de log trazem os dois e a tabela `search.protocols` tem `id` e `trace_id`. O código é próprio, sem biblioteca de tracing.
+- **Como a jornada é formada:** o `trace_id` da jornada é o da requisição que criou o protocolo. As requisições e mensagens seguintes entram nele (`join_journey` e `join_from_response`, na `vehicle-debts-common`). Entre serviços, o `trace_id` vai no `traceparent` (padrão W3C) e o protocolo no `X-Protocol-Id` (só nas chamadas a APIs internas nossas; parceiros recebem o `traceparent`, nunca o protocolo); nas filas, os dois vão nos headers da mensagem no RabbitMQ. A borda pública (`api-gateway`) **ignora** o `traceparent` e o `X-Protocol-Id` que chegam de fora. Os webhooks dos gateways entram na jornada pelo `external_reference` da cobrança.
+- **Antes de entrar na jornada:** as linhas de log têm um `trace_id` provisório, ligado à jornada pelo campo `request_trace_id`. Requisições sem protocolo (consulta do gateway de cartão, requisição rejeitada, rota desconhecida) mantêm o próprio `trace_id`.
+- **Resposta vinda do cache:** abre uma jornada nova. O log `search_answered` traz `origin_protocol_id` e `origin_trace_id`, para seguir a busca original.
+- **Log estruturado** em JSON, na saída padrão, com campos padrão: `trace_id`, `protocol_id`, `request_trace_id`, `fetcher`, `gateway`, `bank`, `attempt`. Filtrando os logs pelo `trace_id` ou pelo protocolo, dá para seguir toda a jornada: consulta, fetchers tentados, cobrança e liquidação. Dados pessoais e de cartão são mascarados (LGPD). O aviso de resultado não entregue é o log `search_notification` da `debts-search-api` (placa mascarada).
+- **Melhoria futura:** traces com OpenTelemetry e Jaeger, métricas técnicas e de negócio e alertas (ver [Melhorias futuras](README.md#melhorias-futuras)). Por usar o `traceparent`, o OpenTelemetry aproveita o `trace_id` da jornada que já existe.
 
 ### Confiabilidade
 

@@ -84,11 +84,13 @@ Pré-requisitos: Git, Docker com Compose v2 (testado com Docker Desktop e Compos
 
    **Notificação.** Feche a aba logo depois de consultar e espere o resultado ficar pronto. Cerca de 10 s depois, o log da `debts-search-api` traz o aviso `search_notification`, uma vez por busca: `docker compose -f infrastructure/local/docker-compose.yml logs debts-search-api | grep search_notification`. Hoje o aviso é só esse registro; e-mail e push ficam para o futuro.
 
-6. **Siga uma jornada pelo `trace_id`.** Toda resposta traz o cabeçalho `X-Trace-Id`; os logs são JSON:
+6. **Siga uma jornada pelo `trace_id`.** Há um `trace_id` por jornada, da consulta ao pagamento, e ele é só para desenvolvedores. O protocolo é o código do usuário final. Os dois são valores diferentes, mas um leva ao outro: as linhas de log trazem os dois e a tabela `search.protocols` tem `id` e `trace_id`. Toda resposta traz o cabeçalho `X-Trace-Id`; os logs são JSON:
 
    ```bash
    docker compose -f infrastructure/local/docker-compose.yml logs --no-log-prefix | grep <trace_id>
    ```
+
+   Aparecem a consulta, a simulação, o pedido, o webhook, o boleto e a liquidação. Linhas anteriores à entrada na jornada têm um `trace_id` provisório, ligado pelo campo `request_trace_id`. Uma resposta vinda do cache abre uma jornada nova e o log `search_answered` mostra `origin_protocol_id` e `origin_trace_id` da busca original. O `api-gateway` registra `request_received` na entrada e `request_completed` no fim.
 
 7. **Pare** com `docker compose -f infrastructure/local/docker-compose.yml down` (mantém os dados) ou `down -v` (apaga o banco e as filas).
 
@@ -107,6 +109,7 @@ Testes: cada repositório roda os seus testes automatizados (veja o `README.md` 
 - **Código comum numa biblioteca própria** (`vehicle-debts-common`), consumida sem registro de pacotes (contexto nomeado `common` no Docker). Os contratos entre serviços (eventos e DTOs) moram nela, para os serviços não divergirem.
 - **Cada provedor é um Adapter** registrado numa Factory. Um provedor novo é uma classe nova, sem mexer no resto.
 - **Consulta assíncrona com protocolo na hora:** a pesquisa devolve o protocolo e uma mensagem sem esperar o provedor, e o site consulta o protocolo a cada 2 s. Quem pesquisa de novo a mesma placa com a busca pendente recebe o mesmo protocolo. Placa em cache (25 min) responde na hora, e o protocolo devolve o resultado pronto a qualquer momento.
+- **Boleto no valor atualizado:** o boleto é pedido com juros (`updated_amount`). Se o boleto sair com outro valor, o item vai para pendência manual e não é liquidado.
 - **Provedor lento é esperado:** na consulta de débitos, o provedor tem até 120 s para responder antes de a busca ir para o próximo (timeout não é repetido; erro continua com retry e fallback). O boleto não muda (3 s). A busca que passa de 300 s termina em erro.
 - **Notificação de quem saiu da página:** se ninguém recebeu o resultado em 10 s depois de ele ficar pronto, o servidor registra o aviso `search_notification` no log, uma vez por busca. E-mail e push ficam para depois (não há login nem contato do cliente).
 - **Fallback entre provedores:** o `fetcher-orchestrator-api` devolve o próximo provedor quando um falha, com retry, timeout e circuit breaker (desliga por um tempo o provedor que está falhando).
@@ -117,7 +120,7 @@ Testes: cada repositório roda os seus testes automatizados (veja o `README.md` 
 - **Um banco só por enquanto:** PostgreSQL, com um schema por API, inclusive para configurações e respostas brutas dos provedores (em JSONB). O Redis é só cache e contador de rate limit.
 - **SQLAlchemy como ORM**, sem migrations: cada API cria as tabelas na subida, a partir dos modelos.
 - **Configuração com valor padrão:** taxas, desconto do PIX e parcelas ficam numa tabela de configuração. Sem configuração, valem os valores do teste.
-- **Observabilidade:** logs estruturados em JSON, com o `trace_id` passando por HTTP (cabeçalho `traceparent`) e pelas filas. Traces, métricas e alertas ficam para depois.
+- **Observabilidade:** logs estruturados em JSON, com um `trace_id` por jornada passando por HTTP (cabeçalhos `traceparent` e `X-Protocol-Id`) e pelas filas. Traces, métricas e alertas ficam para depois.
 - **Dois parceiros simulados de cada tipo**, para mostrar o fallback e o plano B: gateways `card-a`/`card-b` e `pix-a`/`pix-b`, antifraude `primary`/`secondary` e bancos `bank-a`/`bank-b`.
 - **Tokenização do cartão fora da rede interna:** o navegador tokeniza direto no gateway (o número do cartão nunca passa pelos nossos serviços). Por isso só a tokenização é publicada, na porta 8091 em `127.0.0.1`; os demais mocks ficam internos.
 - **Uma chamada para criar o pedido e pagar** (`POST /api/v1/pedidos`); `POST /api/v1/pedidos/{id}/pagamentos` serve só para uma nova tentativa (por exemplo, em outro gateway de cartão).
@@ -234,7 +237,7 @@ A referência dessas regras está em [docs/debitos-veiculares.md](docs/debitos-v
 
 ### Observabilidade
 
-- **Traces com OpenTelemetry e Jaeger:** cada chamada HTTP e cada mensagem vira um trecho (span) do trace, para ver a jornada inteira num gráfico. Usa o `trace_id` que já passa pelo cabeçalho `traceparent`.
+- **Traces com OpenTelemetry e Jaeger:** cada chamada HTTP e cada mensagem vira um trecho (span) do trace, para ver a jornada inteira num gráfico. Usa o `trace_id` da jornada que já passa pelo cabeçalho `traceparent`.
 - **Métricas técnicas** por fetcher, gateway e banco: volume, taxa de erro e tempo de resposta.
 - **Métricas de negócio:** sucesso da consulta, aprovação por gateway e forma de pagamento, decisões do antifraude, tempo até liquidar, itens por status e itens em manual.
 - **Alertas** com metas de nível de serviço (SLO): queda de sucesso da consulta, circuit breaker aberto, nenhum fetcher disponível, DLQ com mensagens e item pendente de liquidação há muito tempo.
