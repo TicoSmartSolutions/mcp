@@ -74,9 +74,15 @@ Pré-requisitos: Git, Docker com Compose v2 (testado com Docker Desktop e Compos
    curl -s -X POST localhost:8000/api/v1/consultas -H 'Content-Type: application/json' -d '{"placa":"ABC1234"}'
    ```
 
-   Se a busca demorar, a resposta é 202 com o `protocolo`; consulte `GET /api/v1/consultas/{protocolo}` até vir 200 (o site faz isso sozinho). Os passos de pedido com PIX e cartão, com `curl`, estão no [README do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/README.md#testar-os-fluxos-com-curl).
+   A pesquisa **não espera** o provedor: se a placa não estiver no cache, a resposta é **202** na hora, com `{protocolo, mensagem}` ("Em breve você será notificado quando seus débitos estiverem prontos."). Consulte `GET /api/v1/consultas/{protocolo}` até vir 200 (o site faz isso sozinho, a cada 2 s). Enquanto a busca está pendente, o `GET` responde 202 com a mensagem "Sua consulta já está em andamento. Em breve você será notificado.". Se a placa estiver no cache (25 min depois da última busca), o `POST` já responde 200 com os débitos. Pesquisar de novo a mesma placa **enquanto a busca está pendente** devolve o **mesmo protocolo**, sem chamar os provedores outra vez. Na tela inicial do site também dá para buscar um protocolo que você já tem ("Já tem um protocolo?"). Os passos de pedido com PIX e cartão, com `curl`, estão no [README do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/README.md#testar-os-fluxos-com-curl).
 
-5. **Veja o fallback.** Em `infrastructure/local/.env`, troque `MOCK_PROVIDER_A_FAILURE` para `unavailable` (ou `slow`), recrie só o mock com `docker compose -f infrastructure/local/docker-compose.yml up -d mock-providers` e consulte de novo: a resposta vem do Provedor B. Com `slow`, o `POST` devolve 202 depois de cerca de 5 s e o resultado chega em cerca de 6,5 s (3 s de timeout × 2 tentativas, depois o fallback). Os outros cenários (cartão recusado, banco fechado, PIX que não confirma) estão no mesmo README.
+5. **Veja o fallback.** Em `infrastructure/local/.env`, troque `MOCK_PROVIDER_A_FAILURE` para `unavailable` ou `slow`, recrie só o mock com `docker compose -f infrastructure/local/docker-compose.yml up -d mock-providers` e consulte de novo (use uma placa nova ou espere o cache de 25 min):
+   - `unavailable`: o Provedor A responde com erro e a resposta vem do Provedor B (com 2 tentativas no A antes).
+   - `slow`: o Provedor A é **esperado por até 120 s** antes de a busca ir para o B. Por isso o atraso (`MOCK_PROVIDER_A_DELAY_MS`) precisa ser **maior que 120000** para haver troca, por exemplo `150000`: a busca fica 202 por cerca de 2 minutos e o resultado vem do Provedor B. Com um atraso menor, como `30000`, o Provedor A responde atrasado e o resultado vem **dele**, sem chamar o B. Timeout não é repetido na consulta de débitos.
+
+   Os outros cenários (cartão recusado, banco fechado, PIX que não confirma) estão no mesmo README.
+
+   **Notificação.** Feche a aba logo depois de consultar e espere o resultado ficar pronto. Cerca de 10 s depois, o log da `debts-search-api` traz o aviso `search_notification`, uma vez por busca: `docker compose -f infrastructure/local/docker-compose.yml logs debts-search-api | grep search_notification`. Hoje o aviso é só esse registro; e-mail e push ficam para o futuro.
 
 6. **Siga uma jornada pelo `trace_id`.** Toda resposta traz o cabeçalho `X-Trace-Id`; os logs são JSON:
 
@@ -89,7 +95,7 @@ Pré-requisitos: Git, Docker com Compose v2 (testado com Docker Desktop e Compos
 Atenção:
 
 - Um débito só pode estar em um pedido ativo ou pago por vez (409 `DEBITO_JA_EM_PEDIDO`). Para repetir a demonstração, use **outra placa** (qualquer placa válida recebe os mesmos débitos; `ZZZ0000` devolve lista vazia) ou apague o volume com `down -v`.
-- Mudar uma tabela exige recriar o volume do PostgreSQL (sem migrations).
+- Mudar uma tabela exige recriar o volume do PostgreSQL (sem migrations). **Se você já subiu uma versão anterior**, recrie o banco local antes de subir a consulta assíncrona: ela adicionou colunas e índice na tabela de buscas e mudou valores padrão de configuração (cache de 25 min, prazo da busca de 300 s e timeout de 120 s na consulta de débitos). Sem isso, a `debts-search-api` falha por coluna ausente e os valores antigos continuam. Use `docker compose -f infrastructure/local/docker-compose.yml down -v`; isso **apaga os dados locais** (banco e filas).
 - Se uma porta estiver ocupada, troque a variável `*_HOST_PORT` no `.env` (veja os comentários do `.env.example`).
 
 Testes: cada repositório roda os seus testes automatizados (veja o `README.md` de cada um). Os números do [task.pdf](docs/task.pdf) são os testes de aceitação, com a data fixa de 2024-05-10.
@@ -100,6 +106,9 @@ Testes: cada repositório roda os seus testes automatizados (veja o `README.md` 
 - **APIs guardam o estado e executores só integram.** As APIs (`*-api`) são donas dos dados e decidem o próximo passo. Os executores (`*-strategies`) falam com os provedores e não guardam estado.
 - **Código comum numa biblioteca própria** (`vehicle-debts-common`), consumida sem registro de pacotes (contexto nomeado `common` no Docker). Os contratos entre serviços (eventos e DTOs) moram nela, para os serviços não divergirem.
 - **Cada provedor é um Adapter** registrado numa Factory. Um provedor novo é uma classe nova, sem mexer no resto.
+- **Consulta assíncrona com protocolo na hora:** a pesquisa devolve o protocolo e uma mensagem sem esperar o provedor, e o site consulta o protocolo a cada 2 s. Quem pesquisa de novo a mesma placa com a busca pendente recebe o mesmo protocolo. Placa em cache (25 min) responde na hora, e o protocolo devolve o resultado pronto a qualquer momento.
+- **Provedor lento é esperado:** na consulta de débitos, o provedor tem até 120 s para responder antes de a busca ir para o próximo (timeout não é repetido; erro continua com retry e fallback). O boleto não muda (3 s). A busca que passa de 300 s termina em erro.
+- **Notificação de quem saiu da página:** se ninguém recebeu o resultado em 10 s depois de ele ficar pronto, o servidor registra o aviso `search_notification` no log, uma vez por busca. E-mail e push ficam para depois (não há login nem contato do cliente).
 - **Fallback entre provedores:** o `fetcher-orchestrator-api` devolve o próximo provedor quando um falha, com retry, timeout e circuit breaker (desliga por um tempo o provedor que está falhando).
 - **Regras de negócio isoladas:** juros na `debts-search-api` e pagamento na `payments-api`, cada regra como uma Strategy.
 - **Data de referência por relógio injetável**, nunca a data do sistema direto. No ambiente local vem de `REFERENCE_DATE` (`2024-05-10`); vale só para regra de negócio, enquanto prazos e agendamentos usam o relógio real.
@@ -137,7 +146,7 @@ Os contratos (HTTP, eventos, estados e valores padrão) e a tabela completa de d
 | **Facade** | Um serviço por caso de uso | Rotas finas. |
 | **Proxy** | Cache da consulta e configuração em memória | Evitar ir ao banco ou ao provedor a cada pedido. |
 | **Aggregator** | `api-gateway` | Juntar consulta e simulação numa resposta só. |
-| **Port + Adapter** | Filas (`MessageBus`) e agendamento (`Scheduler`) | Trocar o RabbitMQ por Pub/Sub e Cloud Tasks sem mudar regra de negócio. |
+| **Port + Adapter** | Filas (`MessageBus`), agendamento (`Scheduler`) e notificação (`NotificationChannel`) | Trocar o RabbitMQ por Pub/Sub e Cloud Tasks, ou o log por e-mail e push, sem mudar regra de negócio. |
 | **Outbox** | APIs | Gravar o status e publicar o evento sem perder nenhum dos dois. |
 
 ## Trade-offs
@@ -145,7 +154,9 @@ Os contratos (HTTP, eventos, estados e valores padrão) e a tabela completa de d
 | Escolha | Ganho | Custo |
 |---|---|---|
 | Vários serviços e filas, em vez de um serviço só | Mostra isolamento, extensibilidade e fallback como num sistema real | Mais peças para subir e entender; compensado por subir tudo com um comando |
-| Consulta por fila, com protocolo e long polling (espera de alguns segundos pela resposta) | Provedor lento não trava a API | O app às vezes recebe só o protocolo e precisa acompanhar. Futuramente teremos um banco real time para isso. Ex (firestore) |
+| Consulta por fila, com protocolo devolvido na hora (sem esperar o provedor) | Provedor lento não trava a API e é esperado por até 120 s antes do fallback | A tela sempre precisa acompanhar o protocolo (a cada 2 s). Futuramente teremos um banco real time para isso. Ex (firestore) |
+| Notificação só em log, decidida no servidor (resultado não entregue em 10 s) | Funciona com o navegador fechado e sem login nem dados de contato | O usuário não recebe o aviso de verdade. E-mail e push entram como novo canal, depois do login |
+| Placas iguais com a busca pendente compartilham o protocolo | Uma busca só e sem chamar os provedores de novo | Se uma pessoa vê o resultado, a outra não é notificada (sem login não dá para separar) |
 | Acompanhar o protocolo e o pedido perguntando de tempos em tempos (polling) | Sem serviços de terceiros | Mais chamadas e atraso de alguns segundos para ver o status novo. Futuramente teremos um banco real time para isso. Ex (firestore e push) |
 | Tudo no PostgreSQL, inclusive respostas brutas em JSONB | Um banco só para subir, fazer backup e consultar | Tabelas crescem com respostas grandes; Futuramente essas respostas vão ficar em arquivos no GCS e armazenar o path em banco NoSQL junto com as configurações, o postgreSQL vai ficar somente com dados transacionais. |
 | SQLAlchemy criando as tabelas na subida, sem migrations | Menos peças e nada para rodar antes de subir | Mudar uma tabela que já existe exige recriar o banco local. Futuramente teremos migrations com o Alembic. |
@@ -172,7 +183,10 @@ Pontos que a primeira entrega não resolve, registrados com honestidade:
 - **Rate limit por IP no Docker Desktop:** o gateway usa o IP da conexão (não confia no `X-Forwarded-For`) e, no Docker Desktop, todo o tráfego do navegador pode chegar com o mesmo IP da ponte do Docker. Na prática o limite (120 por minuto) vale para a máquina inteira; aumente `RATE_LIMIT_PER_MINUTE` se precisar.
 - **Pagamento sem resposta:** quando o gateway não responde, o pedido fica em confirmação e o sistema consulta a cobrança, sem cobrar de novo, até ter a resposta. Enquanto isso o pedido não expira nem aceita outro pagamento. Conciliação manual e estorno ficam para o backoffice.
 - **Circuit breaker do orquestrador:** a reserva da sonda do estado "meio aberto" é por réplica; com N réplicas pode haver até N sondas ao mesmo tempo.
-- **Long polling só na consulta** do `debts-search-api` (`POST`); o resto é polling, a cada 2 s no site.
+- **Resposta sempre imediata:** nenhuma rota espera o resultado do provedor. O site acompanha o protocolo a cada 2 s (várias abas do mesmo IP podem chegar ao limite de 120 requisições por minuto do gateway).
+- **Aviso só em log:** o usuário que saiu da página não recebe e-mail nem push; o servidor só registra `search_notification`. O protocolo é compartilhado entre quem pesquisa a mesma placa com a busca pendente, então só uma leitura basta para a busca contar como entregue.
+- **Busca muito lenta:** se o worker reinicia no meio da busca, ou se o provedor erra perto dos 120 s e o retry passa do prazo de 150 s, a busca vira erro e o usuário tenta de novo.
+- **Pagar um protocolo antigo:** o protocolo mostra os débitos a qualquer momento, mas o pagamento só vale até 30 minutos depois da resposta do provedor.
 - **Sem autenticação** na primeira entrega: quem tem o protocolo ou o id do pedido vê os dados.
 - **Rate limit dos fetchers** dividido por pod, em memória (ver a melhoria futura de rate limit compartilhado).
 - **Sem migrations:** mudar uma tabela exige recriar o volume do PostgreSQL.
@@ -187,8 +201,8 @@ Fora do escopo da primeira entrega.
 
 - **Autenticação no frontend:** cadastro e login pelo Firebase Authentication. O `api-gateway` confere o token de login, o protocolo e o pedido ficam ligados ao usuário e o rate limit passa a ser também por usuário.
 - **PWA (site instalável no celular):** instalação com ícone na tela inicial, convite de instalação (Android e iPhone) e funcionamento básico sem internet.
-- **Avisos em tempo real:** consulta pronta, pagamento confirmado e débito liquidado, pelo Firestore com o app aberto e por push (Firebase Cloud Messaging) com o app fechado. Substitui o polling.
-- **E-mail** de avisos ao cliente (depende do login para ter o e-mail).
+- **Avisos em tempo real:** consulta pronta, pagamento confirmado e débito liquidado, pelo Firestore com o app aberto e por push (Firebase Cloud Messaging) com o app fechado. Substitui o polling. Hoje a notificação de consulta pronta só gera o log `search_notification`; o push entra como um novo canal de notificação.
+- **E-mail** de avisos ao cliente (depende do login para ter o e-mail). Entra como novo canal, no lugar do log, sem mudar o resto da consulta.
 - **Escolha livre dos débitos**, além das três opções fixas, respeitando as regras de seleção de cada estado.
 - **Backoffice** (`backoffice-api`): painel interno com login do time (SSO), linha do tempo do protocolo, fila manual, revisão manual do antifraude, estorno, liquidação manual, reprocessamento de item, reprocessamento das DLQs (filas de mensagens com erro), conciliação com gateways e bancos e edição das configurações. A proposta está no [AGENTS.md dele](https://github.com/TicoSmartSolutions/backoffice-api/blob/main/AGENTS.md).
 - **Serviços do veículo** (ex.: CRLV), na `vehicle-service-api`. A proposta está no [AGENTS.md dela](https://github.com/TicoSmartSolutions/vehicle-service-api/blob/main/AGENTS.md). Antes de entrar, falta definir de onde vêm o valor do serviço e o fetcher que gera o boleto da taxa ao órgão, já que a busca nas fontes só roda depois do pagamento.
