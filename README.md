@@ -215,30 +215,76 @@ Fora do escopo da primeira entrega.
 
 **Proposta.** Hoje a empresa não tem receita e perde dinheiro no PIX: o cliente paga com 5% de desconto, mas o órgão recebe o valor cheio. A ideia é o cliente pagar os débitos, os custos da operação e uma taxa da empresa.
 
-- **Conta:** total = débitos + custos + taxa. A taxa é de **8%** sobre a soma de débitos e custos, com mínimo de **R$ 15,00** por pedido.
-- **Custos repassados:** gateway de pagamento, antifraude, consulta dos débitos, geração de cada boleto e captchas (o teste "não sou um robô" que as fontes exigem).
-- **PIX sem desconto.** O [task.pdf](docs/task.pdf) pede 5% de desconto, então a diferença precisa ficar documentada.
-- **Cartão:** os juros de 2,5% ao mês continuam, aplicados sobre o total com a taxa. Eles já cobrem o custo de antecipar o recebimento das parcelas.
-- **Para o cliente:** uma linha só, "Taxa de serviço" (custos + taxa), antes de pagar e no pedido.
+- **Taxa de serviço (`taxa_fixa` na fórmula do cartão):** vale para todos os pagamentos. É a soma dos custos com uma taxa da empresa de **8%** sobre débitos e custos, com mínimo de **R$ 15,00** por pedido.
+- **Custos repassados:** gateway de pagamento, antifraude, consulta dos débitos, geração de cada boleto e captchas (o teste "não sou um robô" que as fontes exigem). No cartão, o percentual do gateway fica fora daqui e entra no `fee%`.
+- **PIX:** total = débitos + taxa de serviço, **sem desconto**. O [task.pdf](docs/task.pdf) pede 5% de desconto, então a diferença precisa ficar documentada.
+- **Cartão:** `total = (debitos + taxa_fixa) * (1 + fee%/100)`, com um `fee%` para cada quantidade de parcelas, inclusive à vista (1x). Veja [como calcular o `fee%`](#como-calcular-o-fee-do-cartão).
+- **Para o cliente:** uma linha só, "Taxa de serviço" (custos + taxa), antes de pagar e no pedido. No cartão, cada opção mostra o total e o valor da parcela antes da escolha.
 - **No pedido:** ficam gravados a taxa e o custo estimado, para conferir a margem depois.
 - **Liquidação:** não muda. O órgão recebe exatamente o valor atualizado de cada débito.
-- **Configuração:** todos os valores podem ser mudados sem publicar código.
+- **Configuração:** todos os valores, inclusive a taxa por parcela, podem ser editados no backoffice, sem publicar código.
 
-Valores de partida (preços públicos pesquisados em 27/12/2026; trocar pelos dos contratos reais):
+Valores de partida (preços públicos pesquisados em 28/12/2026; trocar pelos dos contratos reais):
 
 | Item | Valor | Referência |
 |---|---|---|
 | Taxa da empresa | 8%, mínimo de R$ 15,00 | Decisão de negócio |
+| Taxa por parcela no cartão (margem) | 1% do total pago, em cada quantidade de parcelas | Sugestão |
 | Gateway no PIX | R$ 1,99 por cobrança | [Asaas](https://www.asaas.com/precos-e-taxas) |
 | Gateway no cartão | R$ 0,49 por cobrança, mais 2,99% (à vista), 3,49% (2 a 6 parcelas) ou 3,99% (7 ou mais) | Asaas |
+| Antecipação do cartão | 1,25% ao mês (à vista) e 1,70% ao mês (parcelado) | Asaas |
+| Reserva para contestação e fraude | 1% do total pago | Estimativa. Uma operação saudável [fica abaixo de 0,65%](https://digitalmanager.guru/blog/taxa-de-chargeback) de contestações |
+| Impostos sobre a receita da empresa | 16,33% (ISS de 5%, PIS/Cofins, IRPJ e CSLL no Lucro Presumido) | Estimativa, a validar com o contador |
 | Antifraude | R$ 0,25 por pedido | [Stripe Radar](https://nacao.digital/blog/plataformas-antifraude/) |
 | Consulta dos débitos | R$ 0,22 por pedido | [Infosimples](https://infosimples.com/consultas/precos/) |
 | Geração de boleto | R$ 0,22 por débito | Infosimples |
 | Captcha | R$ 0,03 cada (um na consulta e um em cada boleto) | [Anti-Captcha](https://solver-reviews.com/solvers/anti-captcha) |
 
-Exemplo com os dois débitos (R$ 2.355,93), no PIX: custos de R$ 2,99 + taxa de R$ 188,71 = **R$ 191,70** de "Taxa de serviço", total de **R$ 2.547,63**. Em 6x no cartão, a taxa é de R$ 306,46 e o total é R$ 3.087,54 (6 parcelas de R$ 514,59).
+Exemplo com os dois débitos (R$ 2.355,93), no PIX: custos de R$ 2,99 + taxa de R$ 188,71 = **R$ 191,70** de "Taxa de serviço", total de **R$ 2.547,63**.
 
-Falta decidir se a taxa é devolvida quando um débito cai em pendência manual ou o cliente contesta a compra no cartão. Antes de produção, o jurídico precisa validar o credenciamento para parcelar débitos e as regras para cobrar a taxa e repassar os custos.
+#### Como calcular o fee% do cartão
+
+A estratégia recomendada é o **cálculo "por dentro"**. O gateway, a antecipação e os impostos são cobrados sobre o que o cliente paga. Por isso, somar os percentuais ao preço não cobre o custo: é preciso dividir.
+
+1. **Custo do cartão** (`custo`) = gateway + antecipação + reserva.
+2. **Antecipação** = taxa ao mês × (1 − gateway) × prazo médio em meses. A empresa paga o órgão na hora, mas a parcela 1 só cai em 32 dias, a 2 em 64 e assim por diante. O prazo médio, em meses, é `32 × (parcelas + 1) ÷ 2 ÷ 30`.
+3. **Piso** (não dá prejuízo) = `custo ÷ (1 − impostos − custo)`.
+4. **`fee%`** = `(custo + margem) ÷ (1 − impostos − custo − margem)`. A margem é a **taxa por parcela**.
+
+Nas contas, os percentuais entram como fração (3% = 0,03) e o resultado é multiplicado por 100.
+
+Os juros fixos de 2,5% ao mês saem da conta, porque o custo real do prazo já está na antecipação. Somados só ao gateway, eles ficam abaixo do piso à vista (5,49% contra 6,74%) e encarecem demais o prazo longo (38,48% em 12x, antes da margem). O [task.pdf](docs/task.pdf) pede os 2,5%, então a diferença precisa ficar documentada.
+
+Tabela de partida, com os dois débitos (R$ 2.355,93) e `taxa_fixa` de R$ 190,08:
+
+| Parcelas | Piso | `fee%` | Total | Parcela | Lucro estimado |
+|---|---|---|---|---|---|
+| 1x | 6,74% | 8,12% | R$ 2.752,75 | R$ 2.752,75 | R$ 185,09 |
+| 2x | 9,29% | 10,74% | R$ 2.819,46 | R$ 1.409,73 | R$ 185,74 |
+| 3x | 10,56% | 12,04% | R$ 2.852,55 | R$ 950,85 | R$ 186,11 |
+| 4x | 11,85% | 13,37% | R$ 2.886,42 | R$ 721,61 | R$ 186,49 |
+| 5x | 13,17% | 14,73% | R$ 2.921,04 | R$ 584,21 | R$ 186,82 |
+| 6x | 14,53% | 16,12% | R$ 2.956,43 | R$ 492,74 | R$ 187,12 |
+| 7x | 16,67% | 18,32% | R$ 3.012,44 | R$ 430,35 | R$ 187,71 |
+| 8x | 18,10% | 19,79% | R$ 3.049,87 | R$ 381,23 | R$ 188,00 |
+| 9x | 19,57% | 21,30% | R$ 3.088,31 | R$ 343,15 | R$ 188,35 |
+| 10x | 21,08% | 22,86% | R$ 3.128,03 | R$ 312,80 | R$ 188,92 |
+| 11x | 22,62% | 24,45% | R$ 3.168,51 | R$ 288,05 | R$ 189,31 |
+| 12x | 24,21% | 26,08% | R$ 3.210,01 | R$ 267,50 | R$ 189,68 |
+
+Regras para manter o lucro:
+
+- O sistema não oferece parcelamento com `fee%` abaixo do piso.
+- Quando um custo muda (gateway, antecipação ou imposto), o piso e o `fee%` são recalculados.
+- Todo mês, a margem estimada é comparada com a real (contestações, taxas e impostos pagos).
+
+**Preço comparado ao mercado.** Em 12x, o total fica 36,3% acima dos débitos. A imprensa registrou em janeiro de 2026 [28,55% em uma simulação da Zapay](https://quatrorodas.abril.com.br/noticias/ipva-2026-parcelamento-cartao-juros/) e [até 37% no mercado](https://garagem360.com.br/ipva-2026-parcelar-em-12-vezes-no-cartao-vale-a-pena-veja-o-custo-dos-juros/). Estamos no topo da faixa. Para ficar mais barato, o caminho é reduzir a taxa da empresa: com 5% em vez de 8%, o 12x cai para 32,5% e o lucro para cerca de R$ 130 por pedido.
+
+**O que a conta não garante.** Uma compra contestada no cartão pode custar o valor inteiro, porque o débito já foi pago. A reserva de 1% cobre isso só na média. A antecipação também depende de análise de crédito do gateway; sem ela, a empresa precisa de capital de giro.
+
+No cartão, falta decidir se o `fee%` aparece para o cliente dentro da linha "Taxa de serviço".
+
+Falta decidir se a taxa é devolvida quando um débito cai em pendência manual ou o cliente contesta a compra no cartão. Antes de produção, o jurídico precisa validar a cobrança da taxa, o repasse dos custos e o parcelamento de débitos. Para multas e débitos do veículo, a [Resolução Contran 918/2022](https://www.gov.br/transportes/pt-br/assuntos/transito/conteudo-contran/resolucoes/Resolucao9182022.pdf/@@display-file/file) (art. 27) exige empresa credenciada pelo órgão nacional de trânsito, autorizada por uma credenciadora supervisionada pelo Banco Central, e que mostre os custos de cada forma de pagamento antes da escolha.
 
 ### Liquidação pelo fetcher
 
@@ -255,6 +301,21 @@ Regras da liquidação direta:
 - O valor pago é sempre o atualizado, e nenhum débito é pago duas vezes.
 
 No ambiente simulado, o Provedor A passaria a consultar e liquidar direto, e o Provedor B continuaria devolvendo boleto. Um provedor novo que liquide entra com um Adapter próprio e configuração, sem mudar o fluxo do pedido. Falta confirmar os bancos de preferência do boleto e por quanto tempo esperar o banco do fetcher.
+
+### Cache da consulta
+
+**Proposta.** Hoje o cache é só por placa: quem pesquisa a mesma placa nos 25 minutos seguintes recebe o mesmo resultado. Isso deixa de valer quando a consulta depender de mais dados. A chave do cache passará a ser:
+
+- **placa + RENAVAM** (número de registro do veículo) **+ UF + tipo de débito** (ex.: IPVA ou multa);
+- mais o **documento do proprietário** (CPF ou CNPJ), se houver uma forma de obtê-lo, por exemplo no cadastro ou no enriquecimento dos dados.
+
+O que muda junto:
+
+- A consulta precisa ter esses dados, informados na entrada ou obtidos no cadastro ou no enriquecimento, pois hoje ela só recebe a placa (ver [Regras por estado](#regras-por-estado)).
+- Cada tipo de débito passa a ter o seu resultado guardado, em vez de um só com todos.
+- A busca pendente, que hoje é compartilhada por placa, deve usar a mesma chave. Assim, dados diferentes não recebem o mesmo protocolo.
+
+Por ser um dado pessoal, protegido pela LGPD (lei de proteção de dados pessoais), o documento não deve ficar legível na chave do cache nem nos logs.
 
 ### Regras por estado
 
