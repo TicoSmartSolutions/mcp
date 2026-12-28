@@ -100,7 +100,7 @@ Atenção:
 - Mudar uma tabela exige recriar o volume do PostgreSQL (sem migrations). **Se você já subiu uma versão anterior**, recrie o banco local antes de subir a consulta assíncrona: ela adicionou colunas e índice na tabela de buscas e mudou valores padrão de configuração (cache de 25 min, prazo da busca de 300 s e timeout de 120 s na consulta de débitos). Sem isso, a `debts-search-api` falha por coluna ausente e os valores antigos continuam. Use `docker compose -f infrastructure/local/docker-compose.yml down -v`; isso **apaga os dados locais** (banco e filas).
 - Se uma porta estiver ocupada, troque a variável `*_HOST_PORT` no `.env` (veja os comentários do `.env.example`).
 
-Testes: cada repositório roda os seus testes automatizados (veja o `README.md` de cada um). Os números do [task.pdf](docs/task.pdf) são os testes de aceitação, com a data fixa de 2024-05-10.
+Testes: cada repositório roda os seus testes automatizados (veja o `README.md` de cada um). Os números do [task.pdf](docs/task.pdf) são os testes de aceitação, com a data fixa de 2024-05-10. Os cenários de teste dos fluxos, para executar na tela, estão no [README.md do infrastructure](https://github.com/TicoSmartSolutions/infrastructure/blob/main/README.md#testando-os-fluxos-no-frontend).
 
 ## Decisões técnicas
 
@@ -210,6 +210,51 @@ Fora do escopo da primeira entrega.
 - **Backoffice** (`backoffice-api`): painel interno com login do time (SSO), linha do tempo do protocolo, fila manual, revisão manual do antifraude, estorno, liquidação manual, reprocessamento de item, reprocessamento das DLQs (filas de mensagens com erro), conciliação com gateways e bancos e edição das configurações. A proposta está no [AGENTS.md dele](https://github.com/TicoSmartSolutions/backoffice-api/blob/main/AGENTS.md).
 - **Serviços do veículo** (ex.: CRLV), na `vehicle-service-api`. A proposta está no [AGENTS.md dela](https://github.com/TicoSmartSolutions/vehicle-service-api/blob/main/AGENTS.md). Antes de entrar, falta definir de onde vêm o valor do serviço e o fetcher que gera o boleto da taxa ao órgão, já que a busca nas fontes só roda depois do pagamento.
 - **Pagamento combinado** (ex.: PIX + cartão ou vários cartões): o pedido teria várias partes de pagamento, e a falha de uma cancelaria ou estornaria as outras.
+
+### Taxa de serviço
+
+**Proposta.** Hoje a empresa não tem receita e perde dinheiro no PIX: o cliente paga com 5% de desconto, mas o órgão recebe o valor cheio. A ideia é o cliente pagar os débitos, os custos da operação e uma taxa da empresa.
+
+- **Conta:** total = débitos + custos + taxa. A taxa é de **8%** sobre a soma de débitos e custos, com mínimo de **R$ 15,00** por pedido.
+- **Custos repassados:** gateway de pagamento, antifraude, consulta dos débitos, geração de cada boleto e captchas (o teste "não sou um robô" que as fontes exigem).
+- **PIX sem desconto.** O [task.pdf](docs/task.pdf) pede 5% de desconto, então a diferença precisa ficar documentada.
+- **Cartão:** os juros de 2,5% ao mês continuam, aplicados sobre o total com a taxa. Eles já cobrem o custo de antecipar o recebimento das parcelas.
+- **Para o cliente:** uma linha só, "Taxa de serviço" (custos + taxa), antes de pagar e no pedido.
+- **No pedido:** ficam gravados a taxa e o custo estimado, para conferir a margem depois.
+- **Liquidação:** não muda. O órgão recebe exatamente o valor atualizado de cada débito.
+- **Configuração:** todos os valores podem ser mudados sem publicar código.
+
+Valores de partida (preços públicos pesquisados em 27/12/2026; trocar pelos dos contratos reais):
+
+| Item | Valor | Referência |
+|---|---|---|
+| Taxa da empresa | 8%, mínimo de R$ 15,00 | Decisão de negócio |
+| Gateway no PIX | R$ 1,99 por cobrança | [Asaas](https://www.asaas.com/precos-e-taxas) |
+| Gateway no cartão | R$ 0,49 por cobrança, mais 2,99% (à vista), 3,49% (2 a 6 parcelas) ou 3,99% (7 ou mais) | Asaas |
+| Antifraude | R$ 0,25 por pedido | [Stripe Radar](https://nacao.digital/blog/plataformas-antifraude/) |
+| Consulta dos débitos | R$ 0,22 por pedido | [Infosimples](https://infosimples.com/consultas/precos/) |
+| Geração de boleto | R$ 0,22 por débito | Infosimples |
+| Captcha | R$ 0,03 cada (um na consulta e um em cada boleto) | [Anti-Captcha](https://solver-reviews.com/solvers/anti-captcha) |
+
+Exemplo com os dois débitos (R$ 2.355,93), no PIX: custos de R$ 2,99 + taxa de R$ 188,71 = **R$ 191,70** de "Taxa de serviço", total de **R$ 2.547,63**. Em 6x no cartão, a taxa é de R$ 306,46 e o total é R$ 3.087,54 (6 parcelas de R$ 514,59).
+
+Falta decidir se a taxa é devolvida quando um débito cai em pendência manual ou o cliente contesta a compra no cartão. Antes de produção, o jurídico precisa validar o credenciamento para parcelar débitos e as regras para cobrar a taxa e repassar os custos.
+
+### Liquidação pelo fetcher
+
+**Proposta.** Hoje o banco que paga o órgão é escolhido pelo tipo do débito, e todo débito passa por boleto. Na prática, quem deve decidir é o fetcher (o provedor que fez a consulta):
+
+- **Fetcher que consulta e liquida** (normalmente um banco, como Banco do Brasil, Bradesco ou Rendimento): ele paga o débito direto, **sem boleto**.
+- **Fetcher que só devolve boleto:** o sistema gera o boleto no mesmo provedor e paga com um banco da nossa preferência, com plano B (como hoje).
+
+Regras da liquidação direta:
+
+- O banco é fixado na consulta e não muda.
+- Se ele não puder pagar (fechado, sem saldo, desligado ou fora do ar), o item é reagendado e espera o **mesmo banco**. Nunca vai para boleto nem para outro banco.
+- Esgotadas as tentativas, se o banco recusar de vez ou se não estiver configurado, o item vai para pendência manual.
+- O valor pago é sempre o atualizado, e nenhum débito é pago duas vezes.
+
+No ambiente simulado, o Provedor A passaria a consultar e liquidar direto, e o Provedor B continuaria devolvendo boleto. Um provedor novo que liquide entra com um Adapter próprio e configuração, sem mudar o fluxo do pedido. Falta confirmar os bancos de preferência do boleto e por quanto tempo esperar o banco do fetcher.
 
 ### Regras por estado
 
