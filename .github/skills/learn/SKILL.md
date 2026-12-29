@@ -39,10 +39,13 @@ Choose one concrete example input and follow what the code does with it.
 - Another service is one row: what is sent and what comes back. A published message is followed until it is published, saying who consumes it.
 - Start a row with `↘ Entra em <função>:` when going into a function and with `↩ Volta para <função>:` when returning.
 - On each condition, say the result for the example. When a line creates or changes an important value, show it.
-- A function already walked in this document becomes one row that points to where it was explained.
+- Within the same flow (the happy path or one alternative), a function already walked becomes one row that points to where it was explained. This never applies across flows: each alternative walks its functions again.
 - The flow ends when the caller receives the response (endpoint) or the message is confirmed, retried or discarded (consumer).
 
-**Happy path** first. Then **every alternative path**: each condition, exception or failure that changes the outcome gets its own table, from the line where it diverges to its end.
+**Happy path** first, as one continuous sequence. Then **every alternative path**: each condition, exception or failure that changes the outcome gets its own table, which **always starts again at the line that registers the flow** and goes to its end.
+
+- Repeat every row before the divergence, even when identical to the happy path or to another alternative. Never replace rows with "same as above", a link or a summary.
+- Each alternative must be readable on its own: give its example input, and make the values and condition results in every row match that case.
 
 ## 4. Save the document
 
@@ -71,8 +74,13 @@ Busca um pedido pelo número e devolve os seus dados. Exemplo usado: pedido `42`
 
 ### O pedido não existe
 
+Exemplo usado: pedido `99`.
+
 | Pasta | Arquivo:linha | Explicação |
 |---|---|---|
+| orders-api/app/routes | [orders.py:12](../app/routes/orders.py#L12) | ↘ Entra em `get_order`: recebe o número `99`. |
+| orders-api/app/services | [find_order.py:20](../app/services/find_order.py#L20) | Procura o pedido no banco. Padrão **Repository**. |
+| orders-api/app/services | [find_order.py:22](../app/services/find_order.py#L22) | Não encontra o pedido e responde **404**. |
 
 ## A validar
 
@@ -98,6 +106,7 @@ Before answering, check the saved document:
 
 - Print every cited line (for example `sed -n '42p' <file>`) and fix any row whose line does not match its explanation.
 - Confirm that every link target exists, resolved from the document's folder.
+- Confirm that every alternative table starts at the same first row as the happy path and reaches its end with no skipped step.
 
 ## 6. Answer
 
