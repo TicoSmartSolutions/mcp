@@ -198,7 +198,7 @@ Pontos que a primeira entrega não resolve, registrados com honestidade:
 
 ## Melhorias futuras
 
-Fora do escopo da primeira entrega.
+Fora do escopo da primeira entrega. Cada item está no [backlog.md](backlog.md) como uma feature, com história, Definition of Done e como testar.
 
 ### Produto
 
@@ -367,4 +367,5 @@ A referência dessas regras está em [docs/debitos-veiculares.md](docs/debitos-v
 
 - [docs/task.pdf](docs/task.pdf): requisitos do teste técnico.
 - [AGENTS.md](AGENTS.md): arquitetura global, eventos e regras comuns.
+- [backlog.md](backlog.md): features das melhorias futuras.
 - [docs/debitos-veiculares.md](docs/debitos-veiculares.md): regras por estado, fontes, gateways e liquidação (referência para as melhorias futuras).
