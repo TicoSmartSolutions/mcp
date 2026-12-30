@@ -14,15 +14,15 @@ Este repositório (`mcp`) também guarda a organização de IA do projeto: a arq
 
 | Repositório | Papel |
 |---|---|
-| `frontend-web` | Telas para consultar, simular e pagar (React). |
-| `api-gateway` | Porta única das APIs. Junta a consulta e a simulação numa resposta só. |
-| `debts-search-api` | Dona da consulta: protocolo, débitos e juros por atraso. |
-| `payments-api` | Dona do pedido: simulação, cobrança e liquidação de cada débito. |
-| `fetcher-orchestrator-api` | Escolhe o provedor de consulta e a política de retry, com fallback. |
-| `fetch-strategies` | Executa a consulta e o boleto nos provedores simulados (Provedor A em JSON e Provedor B em XML). |
-| `payment-strategies` | Executa o antifraude, a cobrança (`checkout`) e a liquidação (`settlement-worker`) nos parceiros simulados. |
-| `infrastructure` | Sobe tudo na máquina com Docker Compose e traz os provedores simulados (`mocks/`). |
-| `vehicle-debts-common` | Biblioteca Python comum, não é um serviço: dinheiro, relógio, placa, logs, mensageria, resiliência, contratos entre serviços e persistência (outbox, inbox e configuração). |
+| [frontend-web](https://github.com/TicoSmartSolutions/frontend-web) | Telas para consultar, simular e pagar (React). |
+| [api-gateway](https://github.com/TicoSmartSolutions/api-gateway) | Porta única das APIs. Junta a consulta e a simulação numa resposta só. |
+| [debts-search-api](https://github.com/TicoSmartSolutions/debts-search-api) | Dona da consulta: protocolo, débitos e juros por atraso. |
+| [payments-api](https://github.com/TicoSmartSolutions/payments-api) | Dona do pedido: simulação, cobrança e liquidação de cada débito. |
+| [fetcher-orchestrator-api](https://github.com/TicoSmartSolutions/fetcher-orchestrator-api) | Escolhe o provedor de consulta e a política de retry, com fallback. |
+| [fetch-strategies](https://github.com/TicoSmartSolutions/fetch-strategies) | Executa a consulta e o boleto nos provedores simulados (Provedor A em JSON e Provedor B em XML). |
+| [payment-strategies](https://github.com/TicoSmartSolutions/payment-strategies) | Executa o antifraude, a cobrança (`checkout`) e a liquidação (`settlement-worker`) nos parceiros simulados. |
+| [infrastructure](https://github.com/TicoSmartSolutions/infrastructure) | Sobe tudo na máquina com Docker Compose e traz os provedores simulados (`mocks/`). |
+| [vehicle-debts-common](https://github.com/TicoSmartSolutions/vehicle-debts-common) | Biblioteca Python comum, não é um serviço: dinheiro, relógio, placa, logs, mensageria, resiliência, contratos entre serviços e persistência (outbox, inbox e configuração). |
 
 Os detalhes de cada um ficam no `AGENTS.md` e no `README.md` do próprio repositório. O `backoffice-api` e a `vehicle-service-api` são propostas para depois (ver [Melhorias futuras](#melhorias-futuras)).
 
